@@ -68,40 +68,55 @@ class DeviceDialog extends StatelessWidget {
                     ),
                   )
                 else
-                  Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: service.disconnect,
-                          style: OutlinedButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
+                  IntrinsicHeight(
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: service.disconnect,
+                            style: OutlinedButton.styleFrom(
+                              alignment: Alignment.center,
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            child: const Center(
+                              child: Text(
+                                "Disconnect",
+                                textAlign: TextAlign.center,
+                                softWrap: true,
+                                style: TextStyle(color: Colors.black87),
+                              ),
                             ),
                           ),
-                          child: const Text(
-                            "Disconnect",
-                            style: TextStyle(color: Colors.black87),
-                          ),
                         ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: OutlinedButton(
-                          onPressed: () => _openPairing(context),
-                          style: OutlinedButton.styleFrom(
-                            visualDensity: VisualDensity.compact,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(8),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton(
+                            onPressed: () => _openPairing(context),
+                            style: OutlinedButton.styleFrom(
+                              alignment: Alignment.center,
+                              visualDensity: VisualDensity.compact,
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                              ),
+                            ),
+                            child: const Center(
+                              child: Text(
+                                "Ganti Perangkat",
+                                textAlign: TextAlign.center,
+                                softWrap: true,
+                                style: TextStyle(color: Colors.black87),
+                              ),
                             ),
                           ),
-                          child: const Text(
-                            "Ganti Perangkat",
-                            style: TextStyle(color: Colors.black87),
-                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 const SizedBox(height: 20),
                 SizedBox(
