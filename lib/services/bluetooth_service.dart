@@ -1,8 +1,10 @@
 import 'dart:async';
-
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
+
+import '../models/sensor_model.dart';
 
 /// Service untuk memindai, melakukan pairing, dan mengelola koneksi
 /// perangkat Bluetooth Low Energy (BLE).
@@ -21,6 +23,76 @@ class BleService extends ChangeNotifier {
   bool _isScanning = false;
   bool _isConnecting = false;
   bool _initStarted = false;
+
+  // --- VARIABEL PENAMPUNG DATA ESP32 ---
+  bool _isEspWifiConnected = false;
+  String _espWifiSsid = "";
+  String _espWifiIp = "";
+  bool _hasEspStatus = false; // true setelah ESP membalas status minimal sekali
+  List<Map<String, dynamic>> _scannedWifiList = [];
+  bool _isEspScanningWifi = false;
+  bool _scanFailed = false; // perangkat melaporkan scan Wi-Fi gagal
+
+  // Getters agar bisa dibaca oleh UI
+  bool get isEspWifiConnected => _isEspWifiConnected;
+  String get espWifiSsid => _espWifiSsid;
+  String get espWifiIp => _espWifiIp;
+  bool get hasEspStatus => _hasEspStatus;
+  String get wifiChangeState => _wifiChangeState;
+  String get wifiChangePrevious => _wifiChangePrevious;
+
+  SensorSnapshot? get latestSensor => _sensor;
+  List<SensorSnapshot> get sensorHistory => List.unmodifiable(_sensorHistory);
+  bool get isLiveOn => _isLiveOn;
+  Set<String> get enabledTemplates => _enabledTemplates;
+  String get currentTemplate => _currentTemplate;
+
+  String get measureState => _measureState;
+  int get measureProgress => _measureProgress;
+  int get measureLiveBpm => _measureLiveBpm;
+  int get measureQuality => _measureQuality;
+  int get measureSecondsLeft => _measureSecondsLeft;
+  String get measureFailReason => _measureFailReason;
+  MeasureResult? get lastMeasure => _lastMeasure;
+  List<MeasureResult> get measureResults => List.unmodifiable(_measureResults);
+  List<Map<String, dynamic>> get scannedWifiList => _scannedWifiList;
+  bool get isEspScanningWifi => _isEspScanningWifi;
+  bool get scanFailed => _scanFailed;
+
+  // --- KONFIGURASI UUID ESP32 ---
+  final String _serviceUuid = "7b5e0001-4f4f-4f4f-8b5a-000000000001";
+  final String _cmdCharacteristicUuid = "7b5e0002-4f4f-4f4f-8b5a-000000000001";
+  final String _dataCharacteristicUuid = "7b5e0003-4f4f-4f4f-8b5a-000000000001";
+
+  BluetoothCharacteristic? _cmdCharacteristic;
+  BluetoothCharacteristic? _dataCharacteristic;
+  StreamSubscription<List<int>>? _dataSubscription;
+  String _rxBuffer = ""; // penampung JSON yang datang terpotong-potong
+  int? _currentScanId; // id scan Wi-Fi yang sedang berjalan di ESP
+
+  // --- LIVE MONITOR & TEMPLATE ---
+  SensorSnapshot? _sensor;
+  final List<SensorSnapshot> _sensorHistory = [];
+  bool _isLiveOn = false;
+  Set<String> _enabledTemplates = {};
+  String _currentTemplate = "";
+
+  // --- UKUR SEKARANG (spot-check) ---
+  // idle | waiting | measuring | done | failed | cancelled
+  String _measureState = "idle";
+  int _measureProgress = 0;
+  int _measureLiveBpm = 0;
+  int _measureQuality = 0;
+  int _measureSecondsLeft = 0;
+  String _measureFailReason = "";
+  MeasureResult? _lastMeasure;
+  final List<MeasureResult> _measureResults = [];
+
+  // Hasil percobaan pindah Wi-Fi dari ESP:
+  // sending | connecting | success | failed_restoring | failed_no_previous |
+  // restored | restore_failed | busy
+  String _wifiChangeState = "";
+  String _wifiChangePrevious = "";
   String? _errorMessage;
   final List<StreamSubscription<dynamic>> _subscriptions = [];
 
@@ -31,6 +103,35 @@ class BleService extends ChangeNotifier {
   bool get isScanning => _isScanning;
   bool get isConnecting => _isConnecting;
   String? get errorMessage => _errorMessage;
+
+  /// Bersihkan semua data ESP32 + listener (dipanggil saat BLE putus).
+  void _resetEspState() {
+    _dataSubscription?.cancel();
+    _dataSubscription = null;
+    _cmdCharacteristic = null;
+    _dataCharacteristic = null;
+    _rxBuffer = "";
+
+    _hasEspStatus = false;
+    _isEspWifiConnected = false;
+    _espWifiSsid = "";
+    _espWifiIp = "";
+    _wifiChangeState = "";
+    _wifiChangePrevious = "";
+    _sensor = null;
+    _sensorHistory.clear();
+    _isLiveOn = false;
+    _enabledTemplates = {};
+    _currentTemplate = "";
+    _measureState = "idle";
+    _measureProgress = 0;
+    _measureLiveBpm = 0;
+    _measureQuality = 0;
+    _measureSecondsLeft = 0;
+    _measureFailReason = "";
+    _scannedWifiList = [];
+    _isEspScanningWifi = false;
+  }
 
   /// Inisialisasi plugin dilakukan saat pertama kali dibutuhkan supaya
   /// aplikasi tetap aman berjalan di platform yang tidak mendukung BLE
@@ -75,22 +176,15 @@ class BleService extends ChangeNotifier {
         }),
       );
 
-      _subscriptions.add(
-        FlutterBluePlus.events.onConnectionStateChanged.listen((event) {
-          debugPrint(
-            '[BLE] Connection state ${event.device.remoteId}: '
-            '${event.connectionState}',
-          );
-          if (_connectedDevice != null && event.device == _connectedDevice) {
-            if (event.connectionState ==
-                BluetoothConnectionState.disconnected) {
-              debugPrint('[BLE] Disconnected event received');
-              _connectedDevice = null;
-              notifyListeners();
-            }
+      FlutterBluePlus.events.onConnectionStateChanged.listen((event) {
+        if (_connectedDevice != null && event.device == _connectedDevice) {
+          if (event.connectionState == BluetoothConnectionState.disconnected) {
+            _connectedDevice = null;
+            _resetEspState();
+            notifyListeners();
           }
-        }),
-      );
+        }
+      });
 
       _initStarted = true;
       return true;
@@ -237,14 +331,15 @@ class BleService extends ChangeNotifier {
         } catch (error) {
           debugPrint('[BLE] Previous disconnect ignored: $error');
         }
-        _connectedDevice = null;
+        _resetEspState();
       }
 
       debugPrint('[BLE] Connecting to ${device.remoteId}');
       await device.connect(
         license: License.nonprofit,
         timeout: const Duration(seconds: 25),
-        mtu: null,
+        // MTU besar supaya JSON daftar Wi-Fi dari ESP tidak terpotong.
+        mtu: 512,
       );
 
       // Android: munculkan dialog pairing sistem (PIN/konfirmasi).
@@ -258,7 +353,51 @@ class BleService extends ChangeNotifier {
       }
 
       _connectedDevice = device;
-      debugPrint('[BLE] Connected to ${deviceName(device)}');
+
+      // --- CARI SERVICE & SETUP NOTIFY ---
+      try {
+        final services = await device.discoverServices();
+        for (final service in services) {
+          if (service.uuid.toString().toLowerCase() !=
+              _serviceUuid.toLowerCase()) {
+            continue;
+          }
+
+          for (final char in service.characteristics) {
+            final cUuid = char.uuid.toString().toLowerCase();
+
+            if (cUuid == _cmdCharacteristicUuid.toLowerCase()) {
+              _cmdCharacteristic = char;
+            } else if (cUuid == _dataCharacteristicUuid.toLowerCase()) {
+              _dataCharacteristic = char;
+
+              // Batalkan listener lama supaya balasan tidak diproses dobel.
+              await _dataSubscription?.cancel();
+              _rxBuffer = "";
+
+              // Pasang listener dulu, baru aktifkan notify.
+              _dataSubscription = char.onValueReceived.listen(_onDataReceived);
+              await char.setNotifyValue(true);
+            }
+          }
+        }
+
+        if (_cmdCharacteristic == null || _dataCharacteristic == null) {
+          debugPrint('Characteristic ESP32 tidak ditemukan. Cek UUID.');
+        }
+      } catch (e) {
+        debugPrint("Gagal setup characteristics: $e");
+      }
+      // ------------------------------------
+
+      // Minta daftar template dan status Live Monitor dari perangkat.
+      Future(() async {
+        await Future.delayed(const Duration(milliseconds: 400));
+        await requestTemplates();
+        await Future.delayed(const Duration(milliseconds: 300));
+        await requestLiveState();
+      });
+
       return device;
     } catch (e) {
       _errorMessage =
@@ -266,6 +405,140 @@ class BleService extends ChangeNotifier {
       return null;
     } finally {
       _isConnecting = false;
+      notifyListeners();
+    }
+  }
+
+  /// Memproses data notify dari ESP32. JSON bisa datang terpotong-potong,
+  /// jadi potongan digabung dulu sampai bisa di-decode.
+  void _onDataReceived(List<int> value) {
+    if (value.isEmpty) return;
+
+    final chunk = utf8.decode(value, allowMalformed: true);
+
+    // Pesan baru selalu diawali '{' -> buang sisa buffer yang rusak.
+    if (chunk.trimLeft().startsWith('{')) {
+      _rxBuffer = chunk;
+    } else {
+      _rxBuffer += chunk;
+    }
+
+    if (_rxBuffer.length > 8192) {
+      _rxBuffer = "";
+      return;
+    }
+
+    final Map<String, dynamic> data;
+    try {
+      final decoded = jsonDecode(_rxBuffer);
+      if (decoded is! Map<String, dynamic>) return;
+      data = decoded;
+    } catch (_) {
+      // Belum lengkap, tunggu potongan berikutnya.
+      return;
+    }
+
+    debugPrint("Balasan ESP32: $_rxBuffer");
+    _rxBuffer = "";
+
+    final event = data['event'];
+
+    if (event == 'status') {
+      // {"event":"status","state":"idle","wifi_connected":true,
+      //  "ssid":"Biznet","ip":"192.168.1.12","scan_id":1}
+      _isEspWifiConnected = data['wifi_connected'] == true;
+      _espWifiSsid = (data['ssid'] ?? "").toString();
+      _espWifiIp = (data['ip'] ?? "").toString();
+      _hasEspStatus = true;
+      notifyListeners();
+    } else if (event == 'scan_start') {
+      // {"event":"scan_start","scan_id":1}
+      _currentScanId = (data['scan_id'] as num?)?.toInt();
+      _scannedWifiList = [];
+      _isEspScanningWifi = true;
+      _scanFailed = false;
+      notifyListeners();
+    } else if (event == 'wifi_result') {
+      // ESP mengirim satu jaringan per notifikasi:
+      // {"event":"wifi_result","scan_id":1,"index":0,"total":8,
+      //  "ssid":"Kosan","rssi":-50,"channel":6,"security":"WPA2_PSK"}
+      final scanId = (data['scan_id'] as num?)?.toInt();
+      if (_currentScanId != null && scanId != _currentScanId) return;
+
+      final security = (data['security'] ?? "").toString();
+      _scannedWifiList = [
+        ..._scannedWifiList,
+        {
+          'ssid': (data['ssid'] ?? "").toString(),
+          'rssi': data['rssi'],
+          'channel': data['channel'],
+          'secure': security != 'OPEN',
+        },
+      ];
+      notifyListeners();
+    } else if (event == 'scan_complete') {
+      _isEspScanningWifi = false;
+      notifyListeners();
+    } else if (event == 'wifi_connecting') {
+      // ESP menerima perintah ganti Wi-Fi dan mulai mencoba.
+      _wifiChangeState = 'connecting';
+      notifyListeners();
+    } else if (event == 'wifi_change') {
+      // {"event":"wifi_change","state":"success","ssid":"Baru","previous_ssid":"Lama"}
+      _wifiChangeState = (data['state'] ?? "").toString();
+      _wifiChangePrevious = (data['previous_ssid'] ?? "").toString();
+      notifyListeners();
+    } else if (event == 'sensor_data') {
+      final snapshot = SensorSnapshot.fromJson(data);
+      _sensor = snapshot;
+      _sensorHistory.add(snapshot);
+      if (_sensorHistory.length > 600) {
+        _sensorHistory.removeAt(0); // simpan ±10 menit terakhir
+      }
+      notifyListeners();
+    } else if (event == 'live_state') {
+      _isLiveOn = data['on'] == true;
+      if (!_isLiveOn) _sensor = null;
+      notifyListeners();
+    } else if (event == 'templates') {
+      final list = data['enabled'];
+      _enabledTemplates =
+          list is List ? list.map((e) => e.toString()).toSet() : {};
+      _currentTemplate = (data['current'] ?? "").toString();
+      notifyListeners();
+    } else if (event == 'measure') {
+      final state = (data['state'] ?? "").toString();
+      _measureState = state;
+
+      if (state == 'waiting') {
+        _measureProgress = 0;
+        _measureLiveBpm = 0;
+        _measureQuality = 0;
+      } else if (state == 'measuring') {
+        _measureProgress = (data['progress'] as num?)?.toInt() ?? _measureProgress;
+        _measureLiveBpm = (data['bpm'] as num?)?.toInt() ?? 0;
+        _measureQuality = (data['q'] as num?)?.toInt() ?? 0;
+        _measureSecondsLeft = (data['left'] as num?)?.toInt() ?? 0;
+      } else if (state == 'done') {
+        _measureProgress = 100;
+        final result = MeasureResult.fromJson(data);
+        _lastMeasure = result;
+        _measureResults.insert(0, result);
+      } else if (state == 'failed') {
+        _measureFailReason = (data['reason'] ?? "").toString();
+      }
+      notifyListeners();
+    } else if (event == 'error') {
+      final code = (data['code'] ?? "").toString();
+      _errorMessage =
+          (data['message'] ?? 'ESP error: $code').toString();
+      // Error yang menghentikan scan -> jangan loading terus.
+      if (code == 'scan_failed' ||
+          code == 'scan_start_failed' ||
+          code == 'mtu_too_small') {
+        _isEspScanningWifi = false;
+        _scanFailed = true;
+      }
       notifyListeners();
     }
   }
@@ -286,6 +559,7 @@ class BleService extends ChangeNotifier {
     }
 
     _connectedDevice = null;
+    _resetEspState();
     notifyListeners();
   }
 
@@ -326,12 +600,111 @@ class BleService extends ChangeNotifier {
     return text.replaceFirst('FlutterBluePlusException: ', '');
   }
 
-  @override
-  void dispose() {
-    for (final subscription in _subscriptions) {
-      unawaited(subscription.cancel());
+  /// Fungsi untuk mengirim perintah JSON ke ESP32
+  Future<bool> sendJsonCommand(String jsonString) async {
+    if (_cmdCharacteristic == null) {
+      _errorMessage = "Koneksi ke perangkat belum sempurna.";
+      notifyListeners();
+      return false;
     }
-    _subscriptions.clear();
-    super.dispose();
+
+    try {
+      // Ubah teks JSON menjadi byte (UTF-8) sebelum dikirim
+      final bytes = utf8.encode(jsonString);
+      // Kirim ke Characteristic 0002 (Write)
+      await _cmdCharacteristic!.write(bytes, withoutResponse: false);
+      return true;
+    } catch (e) {
+      _errorMessage = 'Gagal mengirim perintah: ${_friendlyError(e)}';
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Meminta ESP32 mengirimkan status koneksinya saat ini
+  Future<void> checkEspStatus() async {
+    await sendJsonCommand('{"action": "get_status"}');
+  }
+
+  /// Menyuruh ESP32 memindai jaringan Wi-Fi di sekitar
+  Future<void> scanEspWifi() async {
+    _isEspScanningWifi = true;
+    _scanFailed = false;
+    _scannedWifiList = []; // Bersihkan daftar lama
+    notifyListeners();
+
+    final ok = await sendJsonCommand('{"action": "scan_wifi"}');
+    if (!ok) {
+      _isEspScanningWifi = false;
+      notifyListeners();
+    }
+  }
+
+  /// Mengirim kredensial Wi-Fi baru ke ESP32
+  Future<void> connectEspToWifi(String ssid, String password) async {
+    // Hapus hasil percobaan sebelumnya supaya tidak terbaca sebagai hasil baru.
+    _wifiChangeState = 'sending';
+    _wifiChangePrevious = "";
+    notifyListeners();
+
+    // jsonEncode otomatis meng-escape karakter spesial (", \, dll).
+    final payload = jsonEncode({
+      "action": "set_wifi",
+      "ssid": ssid,
+      "pass": password,
+    });
+    await sendJsonCommand(payload);
+  }
+
+  // ---------------------------------------------------------------------------
+  // LIVE MONITOR & TEMPLATE
+  // ---------------------------------------------------------------------------
+
+  /// Nyalakan/matikan pengiriman data sensor real time dari ESP32.
+  Future<void> setLiveMonitor(bool on) async {
+    _isLiveOn = on;
+    if (!on) _sensor = null;
+    notifyListeners();
+    await sendJsonCommand(jsonEncode({"action": "set_live", "on": on}));
+  }
+
+  Future<void> requestLiveState() async {
+    await sendJsonCommand('{"action": "get_live"}');
+  }
+
+  Future<void> requestTemplates() async {
+    await sendJsonCommand('{"action": "get_templates"}');
+  }
+
+  /// Tentukan template mana yang ikut putaran tombol di perangkat.
+  Future<void> setEnabledTemplates(Set<String> ids) async {
+    if (ids.isEmpty) return; // minimal satu template aktif
+    _enabledTemplates = {...ids};
+    notifyListeners();
+    await sendJsonCommand(
+      jsonEncode({"action": "set_templates", "enabled": ids.toList()}),
+    );
+  }
+
+  /// Tampilkan template tertentu di layar perangkat sekarang juga.
+  Future<void> showTemplate(String id) async {
+    _currentTemplate = id;
+    notifyListeners();
+    await sendJsonCommand(jsonEncode({"action": "set_template", "id": id}));
+  }
+
+  /// Mulai pengukuran sekali jalan ("Ukur sekarang") di perangkat.
+  Future<void> startMeasure() async {
+    _measureState = "waiting";
+    _measureProgress = 0;
+    _measureLiveBpm = 0;
+    _measureQuality = 0;
+    _measureFailReason = "";
+    notifyListeners();
+    await sendJsonCommand('{"action": "start_measure"}');
+  }
+
+  Future<void> cancelMeasure() async {
+    await sendJsonCommand('{"action": "cancel_measure"}');
   }
 }

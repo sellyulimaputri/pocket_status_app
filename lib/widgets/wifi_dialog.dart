@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 
-import '../models/wifi_scan_model.dart';
 import '../services/bluetooth_service.dart';
-import '../services/wifi_scanner_service.dart';
 
+/// Dialog untuk mengatur Wi-Fi ESP32 lewat BLE:
+/// 1. Melihat status internet ESP (connected / disconnected + SSID + IP)
+/// 2. Melihat daftar Wi-Fi hasil scan ESP
+/// 3. Mengirim SSID + password ke ESP supaya ESP tersambung ke Wi-Fi
 class WifiDialog extends StatefulWidget {
   const WifiDialog({super.key});
 
@@ -12,456 +14,575 @@ class WifiDialog extends StatefulWidget {
 }
 
 class _WifiDialogState extends State<WifiDialog> {
-  static const _accent = Color(0xFF2F80ED);
-  final _scanner = WifiScannerService();
-  final _passwordController = TextEditingController();
-  String? _selectedSsid;
-  bool _obscurePassword = true;
+  final BleService _ble = BleService.instance;
+
+  bool _statusTimedOut = false;
+  bool _scanTimedOut = false;
+  int _scanToken = 0;
+
+  String? _connectingSsid; // != null berarti sedang proses menyambungkan
+  String? _restoringTo; // != null berarti sedang kembali ke Wi-Fi lama
+  String? _resultMessage;
+  bool _resultSuccess = false;
+
+  bool get _isBleReady => _ble.connectedDevice != null;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _initializeScanner();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _init());
+  }
+
+  Future<void> _init() async {
+    if (!mounted || !_isBleReady) return;
+    _fetchWifiStatus();
+    // Beri jeda supaya dua perintah BLE tidak saling tabrakan.
+    await Future.delayed(const Duration(milliseconds: 400));
+    if (!mounted) return;
+    _scanWifiNetworks();
+  }
+
+  // ---------------------------------------------------------------------------
+  // LOGIC BLE
+  // ---------------------------------------------------------------------------
+
+  /// Minta status ke ESP. Jawabannya masuk lewat BleService (notify).
+  Future<void> _fetchWifiStatus() async {
+    if (!_isBleReady) return;
+    setState(() => _statusTimedOut = false);
+
+    await _ble.checkEspStatus();
+    await Future.delayed(const Duration(seconds: 5));
+
+    if (!mounted) return;
+    if (!_ble.hasEspStatus) setState(() => _statusTimedOut = true);
+  }
+
+  /// Minta ESP memindai Wi-Fi sekitar.
+  Future<void> _scanWifiNetworks() async {
+    if (!_isBleReady) return;
+    final token = ++_scanToken;
+    setState(() => _scanTimedOut = false);
+
+    await _ble.scanEspWifi();
+
+    // Pengaman: kalau ESP tidak membalas, jangan loading selamanya.
+    await Future.delayed(const Duration(seconds: 20));
+    if (!mounted || token != _scanToken) return;
+    if (_ble.isEspScanningWifi) setState(() => _scanTimedOut = true);
+  }
+
+  Future<void> _onNetworkTap(Map<String, dynamic> network) async {
+    if (_connectingSsid != null) return;
+
+    final ssid = network['ssid'].toString();
+    final isSecure = network['secure'] != false; // default dianggap berpassword
+
+    String password = '';
+    if (isSecure) {
+      final result = await showDialog<String>(
+        context: context,
+        builder: (_) => _PasswordDialog(ssid: ssid),
+      );
+      if (result == null) return; // dibatalkan
+      password = result;
+    }
+
+    if (!mounted) return;
+    await _connectToWifi(ssid, password);
+  }
+
+  /// Tunggu sampai ESP melaporkan salah satu dari [states].
+  /// Mengembalikan state-nya, atau '' kalau timeout.
+  Future<String> _waitForWifiChange(Set<String> states, Duration timeout) async {
+    final deadline = DateTime.now().add(timeout);
+    while (mounted && DateTime.now().isBefore(deadline)) {
+      if (states.contains(_ble.wifiChangeState)) return _ble.wifiChangeState;
+      await Future.delayed(const Duration(milliseconds: 300));
+    }
+    return '';
+  }
+
+  Future<void> _connectToWifi(String ssid, String password) async {
+    setState(() {
+      _connectingSsid = ssid;
+      _restoringTo = null;
+      _resultMessage = null;
+    });
+
+    await _ble.connectEspToWifi(ssid, password);
+
+    // Fase 1: tunggu hasil percobaan Wi-Fi baru dari ESP (ESP maksimal ±15 detik).
+    final outcome = await _waitForWifiChange(
+      const {'success', 'failed_restoring', 'failed_no_previous', 'busy'},
+      const Duration(seconds: 30),
+    );
+
+    var success = false;
+    String message;
+
+    if (outcome == 'success') {
+      success = true;
+      message = 'ESP berhasil pindah ke "$ssid".';
+    } else if (outcome == 'failed_restoring') {
+      // Wi-Fi baru gagal -> ESP sedang kembali ke Wi-Fi lama.
+      final back = _ble.wifiChangePrevious;
+      if (mounted) setState(() => _restoringTo = back);
+
+      // Fase 2: tunggu ESP tersambung lagi ke Wi-Fi lama.
+      final restored = await _waitForWifiChange(
+        const {'restored', 'restore_failed'},
+        const Duration(seconds: 25),
+      );
+
+      message = restored == 'restored'
+          ? 'Gagal terhubung ke "$ssid" (cek password). '
+              'ESP tetap memakai Wi-Fi sebelumnya: "$back".'
+          : 'Gagal terhubung ke "$ssid", dan ESP belum berhasil kembali '
+              'ke "$back". Cek router lalu coba lagi.';
+    } else if (outcome == 'failed_no_previous') {
+      message = 'Gagal terhubung ke "$ssid" (cek password). '
+          'ESP belum punya Wi-Fi sebelumnya.';
+    } else if (outcome == 'busy') {
+      message = 'ESP masih memproses Wi-Fi sebelumnya. Coba lagi sebentar.';
+    } else {
+      // Tidak ada kabar dari ESP (firmware lama / BLE putus): cek status manual.
+      await _ble.checkEspStatus();
+      await Future.delayed(const Duration(seconds: 1));
+      success = _ble.isEspWifiConnected && _ble.espWifiSsid == ssid;
+      message = success
+          ? 'ESP berhasil terhubung ke "$ssid".'
+          : 'ESP tidak membalas. Cek koneksi Bluetooth lalu coba lagi.';
+    }
+
+    if (!mounted) return;
+
+    // Segarkan kartu status (SSID + IP yang sekarang dipakai ESP).
+    await _ble.checkEspStatus();
+    if (!mounted) return;
+
+    setState(() {
+      _connectingSsid = null;
+      _restoringTo = null;
+      _resultSuccess = success;
+      _resultMessage = message;
     });
   }
 
-  Future<void> _initializeScanner() async {
-    await _scanner.connectToCurrentDevice();
-    if (mounted && _scanner.isReady) {
-      await _scanner.requestWifiConfig();
+  /// Hapus duplikat SSID, buang SSID kosong, urutkan dari sinyal terkuat.
+  List<Map<String, dynamic>> _cleanNetworks(List<Map<String, dynamic>> raw) {
+    num rssiOf(Map<String, dynamic> n) => (n['rssi'] is num) ? n['rssi'] as num : -100;
+
+    final sorted = [...raw]..sort((a, b) => rssiOf(b).compareTo(rssiOf(a)));
+    final seen = <String>{};
+    final result = <Map<String, dynamic>>[];
+
+    for (final n in sorted) {
+      final ssid = (n['ssid'] ?? '').toString();
+      if (ssid.isEmpty || !seen.add(ssid)) continue;
+      result.add(n);
     }
+    return result;
   }
 
-  @override
-  void dispose() {
-    _passwordController.dispose();
-    _scanner.disposeScanner();
-    _scanner.dispose();
-    super.dispose();
+  IconData _signalIcon(dynamic rssi) {
+    final value = rssi is num ? rssi : -100;
+    if (value >= -60) return Icons.wifi;
+    if (value >= -75) return Icons.wifi_2_bar;
+    return Icons.wifi_1_bar;
   }
+
+  // ---------------------------------------------------------------------------
+  // UI
+  // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      child: ListenableBuilder(
-        listenable: _scanner,
-        builder: (context, _) {
-          final state = _scanner.state;
-          final isConnected = BleService.instance.connectedDevice != null;
-          return ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * .86,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  _buildHeader(isConnected),
+    // AnimatedBuilder mendengarkan BleService (ChangeNotifier), jadi UI
+    // otomatis update setiap ESP mengirim status / hasil scan.
+    return AnimatedBuilder(
+      animation: _ble,
+      builder: (context, _) {
+        final isConnecting = _connectingSsid != null;
+
+        return Dialog(
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
+          child: Padding(
+            padding: const EdgeInsets.all(20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _buildHeader(isConnecting),
+                const SizedBox(height: 16),
+                _buildStatusCard(),
+                if (isConnecting) ...[
                   const SizedBox(height: 12),
-                  _buildDeviceBanner(isConnected, state),
-                  const SizedBox(height: 14),
-                  if (state.errorMessage != null)
-                    _buildError(state.errorMessage!),
-                  _buildWifiStatus(state, isConnected),
-                  const SizedBox(height: 10),
-                  _buildPasswordField(isConnected),
-                  const SizedBox(height: 10),
-                  _buildScanStatus(state),
-                  const SizedBox(height: 10),
-                  Expanded(child: _buildNetworkList(state)),
+                  _buildConnectingBanner(),
+                ] else if (_resultMessage != null) ...[
                   const SizedBox(height: 12),
-                  _buildActions(state, isConnected),
+                  _buildResultBanner(),
                 ],
-              ),
+                const SizedBox(height: 20),
+                _buildNetworkSection(isConnecting),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    onPressed: isConnecting ? null : () => Navigator.pop(context),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: const Color(0xFF2F80ED),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                    ),
+                    child: const Text(
+                      'Done',
+                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                ),
+              ],
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
-  Widget _buildHeader(bool isConnected) {
+  Widget _buildHeader(bool isConnecting) {
     return Row(
       children: [
-        const Icon(Icons.wifi_find, color: _accent),
+        const Icon(Icons.wifi, color: Colors.grey),
         const SizedBox(width: 8),
         const Expanded(
           child: Text(
-            'Wi-Fi Scanner',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18),
+            'Konfigurasi Wi-Fi',
+            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
           ),
         ),
-        Icon(
-          isConnected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
-          size: 18,
-          color: isConnected ? Colors.green : Colors.grey,
+        IconButton(
+          tooltip: 'Refresh status',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.refresh, size: 20),
+          onPressed: (!_isBleReady || isConnecting) ? null : _fetchWifiStatus,
         ),
       ],
     );
   }
 
-  Widget _buildDeviceBanner(bool isConnected, WifiScanState state) {
-    final device = BleService.instance.connectedDevice;
+  Widget _buildStatusCard() {
+    Widget child;
+
+    if (!_isBleReady) {
+      child = const Row(
+        children: [
+          Icon(Icons.bluetooth_disabled, color: Colors.orange),
+          SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'Bluetooth belum terhubung ke ESP. Pairing dulu di menu perangkat.',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+        ],
+      );
+    } else if (!_ble.hasEspStatus) {
+      child = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: _statusTimedOut
+              ? const Text(
+                  'ESP tidak membalas status. Tekan refresh untuk coba lagi.',
+                  style: TextStyle(fontSize: 12, color: Colors.grey),
+                  textAlign: TextAlign.center,
+                )
+              : const SizedBox(
+                  height: 24,
+                  width: 24,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+        ),
+      );
+    } else {
+      final connected = _ble.isEspWifiConnected;
+      final ssid = _ble.espWifiSsid.isEmpty ? '-' : _ble.espWifiSsid;
+      final ip = _ble.espWifiIp.isEmpty ? '-' : _ble.espWifiIp;
+
+      child = Column(
+        children: [
+          Row(
+            children: [
+              Icon(
+                connected ? Icons.wifi : Icons.wifi_off,
+                color: connected ? Colors.green : Colors.red,
+              ),
+              const SizedBox(width: 8),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Status Internet ESP',
+                      style: TextStyle(fontWeight: FontWeight.bold)),
+                  Text(
+                    connected ? '• Connected' : '• Disconnected',
+                    style: TextStyle(
+                      color: connected ? Colors.green : Colors.red,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _infoRow('SSID', connected ? ssid : '-', bold: true),
+          const SizedBox(height: 4),
+          _infoRow('IP Address', connected ? ip : '-'),
+        ],
+      );
+    }
+
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: isConnected ? Colors.green.shade50 : Colors.orange.shade50,
-        borderRadius: BorderRadius.circular(14),
+        color: Colors.grey.shade100,
+        borderRadius: BorderRadius.circular(16),
       ),
-      child: Row(
-        children: [
-          Icon(
-            isConnected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
-            color: isConnected ? Colors.green.shade700 : Colors.orange.shade800,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Text(
-              isConnected
-                  ? 'Terhubung ke ${BleService.instance.deviceName(device!)}'
-                  : 'Hubungkan PocketStatus untuk memindai Wi-Fi.',
-              style: const TextStyle(fontSize: 12),
-            ),
-          ),
-          if (state.deviceStatus?.wifiConnected == true)
-            const Tooltip(
-              message: 'ESP32 terhubung ke Wi-Fi',
-              child: Icon(Icons.cloud_done, size: 18, color: Colors.green),
-            ),
-        ],
-      ),
+      child: child,
     );
   }
 
-  Widget _buildError(String message) {
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(bottom: 10),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: Colors.red.shade50,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.error_outline, size: 18, color: Colors.red.shade700),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              message,
-              style: TextStyle(fontSize: 12, color: Colors.red.shade800),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildScanStatus(WifiScanState state) {
-    final label = switch (state.phase) {
-      WifiScanPhase.idle => 'Siap memindai jaringan di sekitar perangkat.',
-      WifiScanPhase.scanning => 'Memindai jaringan Wi-Fi...',
-      WifiScanPhase.completed => '${state.networks.length} jaringan ditemukan.',
-      WifiScanPhase.error => 'Pemindaian berhenti karena error.',
-    };
+  Widget _infoRow(String label, String value, {bool bold = false}) {
     return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        if (state.phase == WifiScanPhase.scanning)
-          const Padding(
-            padding: EdgeInsets.only(right: 8),
-            child: SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2),
-            ),
-          ),
-        Expanded(
+        Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
+        const SizedBox(width: 12),
+        Flexible(
           child: Text(
-            label,
-            style: TextStyle(color: Colors.grey.shade700, fontSize: 12),
+            value,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: bold ? FontWeight.bold : FontWeight.normal,
+            ),
           ),
         ),
       ],
     );
   }
 
-  Widget _buildWifiStatus(WifiScanState state, bool isConnected) {
-    final status = state.deviceStatus;
-    final label = !isConnected
-        ? 'BLE belum terhubung'
-        : status?.wifiConnecting == true
-        ? 'Connecting to Wi-Fi...'
-        : status?.wifiConnected == true
-        ? 'Connected: ${status?.ssid ?? 'Wi-Fi'}'
-        : status?.wifiConfigured == true
-        ? 'Disconnected: ${status?.ssid ?? 'saved network'}'
-        : 'Not configured';
-    final color = status?.wifiConnected == true
-        ? Colors.green.shade700
-        : Colors.grey.shade700;
-
+  Widget _buildConnectingBanner() {
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: Colors.grey.shade50,
+        color: Colors.blue.shade50,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.grey.shade200),
       ),
       child: Row(
         children: [
-          Icon(
-            status?.wifiConnected == true ? Icons.wifi : Icons.wifi_off,
-            size: 18,
-            color: color,
+          const SizedBox(
+            height: 16,
+            width: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
           ),
-          const SizedBox(width: 8),
+          const SizedBox(width: 12),
           Expanded(
             child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12, color: color),
+              _restoringTo != null
+                  ? 'Gagal. Mengembalikan ESP ke "$_restoringTo"...'
+                  : 'Menyambungkan ESP ke "$_connectingSsid"...',
+              style: const TextStyle(fontSize: 12),
             ),
-          ),
-          IconButton(
-            onPressed: isConnected && !_scanner.isConfiguring
-                ? _scanner.requestWifiConfig
-                : null,
-            tooltip: 'Muat ulang konfigurasi Wi-Fi',
-            icon: const Icon(Icons.sync, size: 18),
-            visualDensity: VisualDensity.compact,
           ),
         ],
       ),
     );
   }
 
-  Widget _buildPasswordField(bool isConnected) {
-    return TextField(
-      controller: _passwordController,
-      enabled: isConnected && !_scanner.isConfiguring,
-      obscureText: _obscurePassword,
-      decoration: InputDecoration(
-        labelText: 'Password Wi-Fi',
-        hintText: _selectedSsid == null
-            ? 'Pilih SSID terlebih dahulu'
-            : 'Kosongkan untuk jaringan terbuka',
-        prefixIcon: const Icon(Icons.lock_outline, size: 19),
-        suffixIcon: IconButton(
-          onPressed: isConnected
-              ? () => setState(() => _obscurePassword = !_obscurePassword)
-              : null,
-          tooltip: _obscurePassword
-              ? 'Tampilkan password'
-              : 'Sembunyikan password',
-          icon: Icon(
-            _obscurePassword ? Icons.visibility : Icons.visibility_off,
-            size: 19,
+  Widget _buildResultBanner() {
+    final color = _resultSuccess ? Colors.green : Colors.red;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            _resultSuccess ? Icons.check_circle : Icons.error_outline,
+            color: color,
+            size: 18,
           ),
-        ),
-        isDense: true,
-        border: const OutlineInputBorder(),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              _resultMessage!,
+              style: TextStyle(fontSize: 12, color: color.shade700),
+            ),
+          ),
+        ],
       ),
     );
   }
 
-  Widget _buildNetworkList(WifiScanState state) {
-    if (state.networks.isEmpty && state.phase != WifiScanPhase.scanning) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.wifi_find, size: 42, color: Colors.grey.shade400),
-            const SizedBox(height: 8),
-            const Text(
-              'Belum ada jaringan ditemukan',
-              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Tekan Scan Wi-Fi untuk meminta daftar dari PocketStatus.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.grey.shade600, fontSize: 11),
-            ),
-          ],
+  Widget _buildNetworkSection(bool isConnecting) {
+    final scanning = _ble.isEspScanningWifi && !_scanTimedOut;
+    final networks = _cleanNetworks(_ble.scannedWifiList);
+
+    Widget body;
+    if (!_isBleReady) {
+      body = _centerHint('Hubungkan Bluetooth ke ESP terlebih dahulu.');
+    } else if (scanning) {
+      body = _centerHint('ESP sedang mencari jaringan Wi-Fi...');
+    } else if (_scanTimedOut && networks.isEmpty) {
+      body = _centerHint('ESP tidak membalas hasil scan. Coba Scan Ulang.');
+    } else if (_ble.scanFailed && networks.isEmpty) {
+      body = _centerHint('Scan gagal di perangkat. Coba Scan Ulang.');
+    } else if (networks.isEmpty) {
+      body = _centerHint('Tidak ada Wi-Fi ditemukan.');
+    } else {
+      body = ConstrainedBox(
+        constraints: const BoxConstraints(maxHeight: 220),
+        child: ListView.builder(
+          shrinkWrap: true,
+          itemCount: networks.length,
+          itemBuilder: (context, index) {
+            final network = networks[index];
+            final ssid = network['ssid'].toString();
+            final isSecure = network['secure'] != false;
+            final isCurrent = _ble.isEspWifiConnected && _ble.espWifiSsid == ssid;
+
+            return ListTile(
+              dense: true,
+              enabled: !isConnecting,
+              contentPadding: EdgeInsets.zero,
+              leading: Icon(_signalIcon(network['rssi']), color: Colors.black87),
+              title: Text(
+                ssid,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 14),
+              ),
+              subtitle: isCurrent
+                  ? const Text('Terhubung',
+                      style: TextStyle(fontSize: 11, color: Colors.green))
+                  : null,
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (isSecure)
+                    const Icon(Icons.lock_outline, size: 16, color: Colors.grey),
+                  const Icon(Icons.chevron_right, size: 20),
+                ],
+              ),
+              onTap: () => _onNetworkTap(network),
+            );
+          },
         ),
       );
     }
 
-    return ListView.separated(
-      itemCount: state.networks.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
-      itemBuilder: (context, index) => _buildNetworkTile(state.networks[index]),
-    );
-  }
-
-  Widget _buildNetworkTile(WifiNetwork network) {
-    final selected = _selectedSsid == network.ssid;
-    return InkWell(
-      onTap: () => setState(() => _selectedSsid = network.ssid),
-      borderRadius: BorderRadius.circular(14),
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 150),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: selected ? const Color(0xFFEBF3FE) : Colors.grey.shade50,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? _accent : Colors.transparent,
-            width: 1.5,
-          ),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              _wifiIcon(network.rssi),
-              color: selected ? _accent : Colors.grey.shade700,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    network.displaySsid,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 13,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Text(
-                    '${network.rssi} dBm  •  Channel ${network.channel}  •  ${network.security}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(color: Colors.grey.shade600, fontSize: 10),
-                  ),
-                ],
-              ),
-            ),
-            if (selected)
-              const Icon(Icons.check_circle, color: _accent, size: 19),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Future<void> _saveWifi() async {
-    final ssid = _selectedSsid;
-    if (ssid == null || ssid.trim().isEmpty) {
-      _showMessage('Pilih jaringan Wi-Fi terlebih dahulu.');
-      return;
-    }
-    await _scanner.configureWifi(
-      ssid: ssid,
-      password: _passwordController.text,
-    );
-  }
-
-  Future<void> _clearWifi() async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (context) => AlertDialog(
-        title: const Text('Hapus konfigurasi Wi-Fi?'),
-        content: const Text(
-          'SSID dan password yang tersimpan di PocketStatus akan dihapus.',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text('Hapus'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed == true) await _scanner.clearWifiConfiguration();
-  }
-
-  void _showMessage(String message) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message), behavior: SnackBarBehavior.floating),
-    );
-  }
-
-  Widget _buildActions(WifiScanState state, bool isConnected) {
-    final scanning = state.phase == WifiScanPhase.scanning;
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
       children: [
         Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: !isConnected || scanning || _scanner.isConfiguring
-                    ? null
-                    : _scanner.scanWifi,
-                icon: Icon(scanning ? Icons.hourglass_top : Icons.refresh),
-                label: Text(scanning ? 'Scanning...' : 'Scan Wi-Fi'),
-                style: FilledButton.styleFrom(backgroundColor: _accent),
-              ),
-            ),
-            const SizedBox(width: 8),
-            IconButton(
-              onPressed: isConnected && !_scanner.isConfiguring
-                  ? _scanner.requestStatus
-                  : null,
-              tooltip: 'Minta status perangkat',
-              icon: const Icon(Icons.sync),
-            ),
-            IconButton(
-              onPressed: () => Navigator.pop(context),
-              tooltip: 'Tutup',
-              icon: const Icon(Icons.close),
+            const Text('Koneksi Tersedia',
+                style: TextStyle(fontWeight: FontWeight.bold)),
+            TextButton(
+              onPressed:
+                  (!_isBleReady || scanning || isConnecting) ? null : _scanWifiNetworks,
+              child: scanning
+                  ? const SizedBox(
+                      height: 12,
+                      width: 12,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Text('Scan Ulang', style: TextStyle(fontSize: 12)),
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: !isConnected || _selectedSsid == null || scanning
-                    ? null
-                    : _saveWifi,
-                icon: Icon(
-                  _scanner.isConfiguring
-                      ? Icons.hourglass_top
-                      : Icons.wifi_protected_setup,
-                ),
-                label: Text(
-                  _scanner.isConfiguring ? 'Connecting...' : 'Save & Connect',
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            OutlinedButton(
-              onPressed: !isConnected || _scanner.isConfiguring
-                  ? null
-                  : _clearWifi,
-              child: const Text('Clear'),
-            ),
-          ],
-        ),
+        body,
       ],
     );
   }
 
-  IconData _wifiIcon(int rssi) {
-    if (rssi >= -55) return Icons.network_wifi;
-    if (rssi >= -70) return Icons.network_wifi_3_bar;
-    return Icons.network_wifi_1_bar;
+  Widget _centerHint(String text) {
+    return SizedBox(
+      height: 80,
+      width: double.infinity,
+      child: Center(
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 12, color: Colors.grey),
+        ),
+      ),
+    );
+  }
+}
+
+/// Dialog input password. Dibuat sebagai widget sendiri supaya
+/// TextEditingController di-dispose dengan aman.
+class _PasswordDialog extends StatefulWidget {
+  final String ssid;
+
+  const _PasswordDialog({required this.ssid});
+
+  @override
+  State<_PasswordDialog> createState() => _PasswordDialogState();
+}
+
+class _PasswordDialogState extends State<_PasswordDialog> {
+  final TextEditingController _controller = TextEditingController();
+  bool _obscure = true;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _submit() => Navigator.pop(context, _controller.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      title: Text('Connect to ${widget.ssid}', style: const TextStyle(fontSize: 16)),
+      content: TextField(
+        controller: _controller,
+        obscureText: _obscure,
+        autofocus: true,
+        onSubmitted: (_) => _submit(),
+        decoration: InputDecoration(
+          hintText: 'Masukkan Password',
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          suffixIcon: IconButton(
+            icon: Icon(_obscure ? Icons.visibility_off : Icons.visibility, size: 20),
+            onPressed: () => setState(() => _obscure = !_obscure),
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Batal', style: TextStyle(color: Colors.grey)),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: const Color(0xFF2F80ED),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          ),
+          onPressed: _submit,
+          child: const Text('Connect', style: TextStyle(color: Colors.white)),
+        ),
+      ],
+    );
   }
 }

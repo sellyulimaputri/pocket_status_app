@@ -1,14 +1,22 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+
 import 'services/api_service.dart';
+import 'services/bluetooth_service.dart'; // Import BLE Service yang baru kita perbaiki
+
 import 'models/cuaca_model.dart';
 import 'models/finance_model.dart';
 import 'models/sholat_model.dart';
 import 'models/sport_model.dart';
+
 import 'widgets/header_widget.dart';
 import 'widgets/connection_cards.dart';
 import 'widgets/device_dialog.dart';
 import 'widgets/wifi_dialog.dart';
 import 'widgets/template_cards.dart';
+import 'widgets/live_sensor_cards.dart';
+import 'widgets/measure_card.dart';
+import 'widgets/sensor_previews.dart';
 
 void main() {
   runApp(const PocketStatusApp());
@@ -46,10 +54,46 @@ class _DashboardScreenState extends State<DashboardScreen> {
   SportModel? sportData;
   bool isLoading = true;
 
+  // --- LOGIKA STATE & ROTASI TEMPLATE ---
+  // Menyimpan status aktif/nonaktif setiap template.
+  // Urutan di sini = urutan rotasi, dan sama dengan urutan tombol di perangkat.
+  Map<String, bool> activeTemplates = {
+    'clock': true,
+    'weather': false,
+    'environment': false, // suhu, kelembapan, tekanan (BME280)
+    'pressure': false, // tekanan + tren/indikasi cuaca
+    'comfort': false, // titik embun, suhu terasa
+    'env_minmax': false, // nilai terendah/tertinggi
+    'ir_temp': false, // suhu kulit (GY-906)
+    'pulse': false, // detak jantung (MAX30102)
+    'finance': false,
+    'jadwal_sholat': false,
+    'catface': false, // Ganti sport jadi catface agar sesuai C++ ESP32
+  };
+
+  Timer? _rotationTimer;
+  int _currentRotationIndex = 0;
+
+  // Rotasi ditahan selama / sesaat setelah pengukuran "Ukur Sekarang",
+  // supaya layar perangkat tidak dipindah di tengah pengukuran.
+  DateTime _holdRotationUntil = DateTime.fromMillisecondsSinceEpoch(0);
+
+  // Daftar template aplikasi baru dikirim ke perangkat sekali per koneksi.
+  bool _templatesSynced = false;
+
   @override
   void initState() {
     super.initState();
     loadAllData();
+    _startRotationTimer(); // Mulai timer saat aplikasi dibuka
+    BleService.instance.addListener(_onBleChanged);
+  }
+
+  @override
+  void dispose() {
+    BleService.instance.removeListener(_onBleChanged);
+    _rotationTimer?.cancel(); // Matikan timer jika aplikasi ditutup
+    super.dispose();
   }
 
   Future<void> loadAllData() async {
@@ -70,6 +114,96 @@ class _DashboardScreenState extends State<DashboardScreen> {
     });
   }
 
+  // Menjalankan rotasi setiap 10 detik
+  void _startRotationTimer() {
+    _rotationTimer = Timer.periodic(const Duration(seconds: 10), (timer) {
+      _rotateToNextTemplate();
+    });
+  }
+
+  void _rotateToNextTemplate() {
+    final ble = BleService.instance;
+
+    // Tahan rotasi selama pengukuran berjalan, dan 30 detik sesudahnya
+    // supaya hasil di layar perangkat sempat terbaca.
+    final measuring =
+        ble.measureState == 'waiting' || ble.measureState == 'measuring';
+    if (measuring) {
+      _holdRotationUntil = DateTime.now().add(const Duration(seconds: 30));
+      return;
+    }
+    if (DateTime.now().isBefore(_holdRotationUntil)) {
+      return;
+    }
+
+    // Ambil daftar ID template yang posisinya "ON"
+    final activeIds = activeTemplates.entries
+        .where((entry) => entry.value)
+        .map((entry) => entry.key)
+        .toList();
+
+    if (activeIds.isEmpty) {
+      // Jika semua tombol dimatikan, paksa layar ESP32 jadi Idle Face (Kucing)
+      ble.sendJsonCommand('{"action": "set_template", "id": "idle"}');
+      return;
+    }
+
+    // Geser index ke template berikutnya
+    _currentRotationIndex = (_currentRotationIndex + 1) % activeIds.length;
+    String nextId = activeIds[_currentRotationIndex];
+
+    // Tembak perintah ke ESP32
+    ble.sendJsonCommand('{"action": "set_template", "id": "$nextId"}');
+  }
+
+  // Fungsi saat tombol switch digeser oleh user
+  void _toggleTemplate(String id, bool value) {
+    setState(() {
+      activeTemplates[id] = value;
+    });
+
+    // Samakan daftar putaran tombol di perangkat dengan switch di aplikasi.
+    _syncDeviceTemplates();
+
+    // Jika user menyalakan suatu layar, paksa ESP32 untuk langsung menampilkannya detik itu juga
+    if (value) {
+      BleService.instance.sendJsonCommand('{"action": "set_template", "id": "$id"}');
+    }
+  }
+
+  // Kirim daftar template aktif ke perangkat, supaya tombol BOOT di perangkat
+  // hanya memutar template yang di-ON-kan di aplikasi.
+  void _syncDeviceTemplates() {
+    final ids = activeTemplates.entries
+        .where((entry) => entry.value)
+        .map((entry) => entry.key)
+        .toSet();
+
+    // "Ukur Sekarang" (spot) bukan layar rotasi, tapi selalu bisa dijangkau
+    // lewat tombol di perangkat (model "pocket": genggam lalu ukur).
+    ids.add('spot');
+
+    BleService.instance.setEnabledTemplates(ids);
+  }
+
+  // Dipanggil setiap data BLE berubah. Begitu perangkat membalas daftar
+  // template setelah koneksi, saat itulah jalur komunikasi sudah siap, jadi
+  // daftar dari aplikasi dikirim sekali.
+  void _onBleChanged() {
+    final ble = BleService.instance;
+
+    if (ble.connectedDevice == null) {
+      _templatesSynced = false;
+      return;
+    }
+
+    if (!_templatesSynced && ble.enabledTemplates.isNotEmpty) {
+      _templatesSynced = true;
+      _syncDeviceTemplates();
+    }
+  }
+  // --------------------------------------
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -85,11 +219,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Header Widget Terpisah
                 const HeaderWidget(),
                 const SizedBox(height: 24),
 
-                // 2. Connection Cards Terpisah (Perangkat & Wi-Fi)
                 ConnectionCards(
                   onDeviceTap: () => showDialog(
                     context: context,
@@ -100,9 +232,14 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     builder: (_) => const WifiDialog(),
                   ),
                 ),
+                const SizedBox(height: 20),
+
+                // Data sensor real time + pengukuran sekali jalan
+                const LiveMonitorSection(),
+                const SizedBox(height: 16),
+                const MeasureCard(),
                 const SizedBox(height: 28),
 
-                // Konfigurasi Template Header
                 Row(
                   children: const [
                     Icon(
@@ -130,31 +267,83 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ),
                   )
                 else ...[
-                  // 5 Template Display Cards (Data Real API)
                   TemplateCardWrapper(
                     title: "Waktu",
                     subtitle: "Menampilkan waktu dan tanggal",
                     displayWidget: buildTemplate1(cuacaData, sholatData),
+                    isEnabled: activeTemplates['clock']!,
+                    onToggle: (val) => _toggleTemplate('clock', val),
                   ),
                   TemplateCardWrapper(
                     title: "Cuaca & Air Quality",
                     subtitle: "Suhu, Kelembaban, dan AQI real-time",
                     displayWidget: buildTemplate2(cuacaData),
+                    isEnabled: activeTemplates['weather']!,
+                    onToggle: (val) => _toggleTemplate('weather', val),
+                  ),
+                  TemplateCardWrapper(
+                    title: "Lingkungan",
+                    subtitle: "Suhu, kelembapan, dan tekanan udara sekitar",
+                    displayWidget: const SensorPreview(SensorPreviewKind.environment),
+                    isEnabled: activeTemplates['environment']!,
+                    onToggle: (val) => _toggleTemplate('environment', val),
+                  ),
+                  TemplateCardWrapper(
+                    title: "Tekanan & Cuaca",
+                    subtitle: "Tekanan udara, tren 3 jam, dan indikasi cuaca",
+                    displayWidget: const SensorPreview(SensorPreviewKind.pressure),
+                    isEnabled: activeTemplates['pressure']!,
+                    onToggle: (val) => _toggleTemplate('pressure', val),
+                  ),
+                  TemplateCardWrapper(
+                    title: "Kenyamanan",
+                    subtitle: "Titik embun dan suhu terasa",
+                    displayWidget: const SensorPreview(SensorPreviewKind.comfort),
+                    isEnabled: activeTemplates['comfort']!,
+                    onToggle: (val) => _toggleTemplate('comfort', val),
+                  ),
+                  TemplateCardWrapper(
+                    title: "Min / Max",
+                    subtitle: "Nilai terendah dan tertinggi sejak perangkat menyala",
+                    displayWidget: const SensorPreview(SensorPreviewKind.minMax),
+                    isEnabled: activeTemplates['env_minmax']!,
+                    onToggle: (val) => _toggleTemplate('env_minmax', val),
+                  ),
+                  TemplateCardWrapper(
+                    title: "Suhu Kulit",
+                    subtitle: "Suhu permukaan kulit dari sensor GY-906",
+                    displayWidget: const SensorPreview(SensorPreviewKind.skinTemp),
+                    isEnabled: activeTemplates['ir_temp']!,
+                    onToggle: (val) => _toggleTemplate('ir_temp', val),
+                  ),
+                  TemplateCardWrapper(
+                    title: "Detak Jantung",
+                    subtitle: "Detak jantung dan SpO2 (perkiraan) dari MAX30102",
+                    displayWidget: const SensorPreview(SensorPreviewKind.pulse),
+                    isEnabled: activeTemplates['pulse']!,
+                    onToggle: (val) => _toggleTemplate('pulse', val),
                   ),
                   TemplateCardWrapper(
                     title: "Pasar Finansial",
                     subtitle: "Kurs USD, Harga Emas, & Bitcoin",
                     displayWidget: buildTemplate3(financeData),
+                    isEnabled: activeTemplates['finance']!,
+                    onToggle: (val) => _toggleTemplate('finance', val),
                   ),
                   TemplateCardWrapper(
                     title: "Jadwal Sholat",
                     subtitle: "Countdown & Jadwal Sholat Otomatis",
                     displayWidget: buildTemplate4(sholatData),
+                    isEnabled: activeTemplates['jadwal_sholat']!,
+                    onToggle: (val) => _toggleTemplate('jadwal_sholat', val),
                   ),
+                  // Menggunakan Widget Sport untuk mengaktifkan muka kucing di ESP32
                   TemplateCardWrapper(
-                    title: "Sepak Bola",
-                    subtitle: "Klasemen 3 Besar Liga Pilihan",
-                    displayWidget: buildTemplate5(sportData),
+                    title: "Mode Idle (Wajah Kucing)",
+                    subtitle: "Animasi default saat santai",
+                    displayWidget: buildTemplate5(sportData), 
+                    isEnabled: activeTemplates['catface']!,
+                    onToggle: (val) => _toggleTemplate('catface', val),
                   ),
                 ],
               ],
