@@ -4,6 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_blue_plus/flutter_blue_plus.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import '../models/sensor_model.dart';
+
 /// Service untuk memindai, melakukan pairing, dan mengelola koneksi
 /// perangkat Bluetooth Low Energy (BLE).
 class BleService extends ChangeNotifier {
@@ -33,6 +35,21 @@ class BleService extends ChangeNotifier {
   bool get hasEspStatus => _hasEspStatus;
   String get wifiChangeState => _wifiChangeState;
   String get wifiChangePrevious => _wifiChangePrevious;
+
+  SensorSnapshot? get latestSensor => _sensor;
+  List<SensorSnapshot> get sensorHistory => List.unmodifiable(_sensorHistory);
+  bool get isLiveOn => _isLiveOn;
+  Set<String> get enabledTemplates => _enabledTemplates;
+  String get currentTemplate => _currentTemplate;
+
+  String get measureState => _measureState;
+  int get measureProgress => _measureProgress;
+  int get measureLiveBpm => _measureLiveBpm;
+  int get measureQuality => _measureQuality;
+  int get measureSecondsLeft => _measureSecondsLeft;
+  String get measureFailReason => _measureFailReason;
+  MeasureResult? get lastMeasure => _lastMeasure;
+  List<MeasureResult> get measureResults => List.unmodifiable(_measureResults);
   List<Map<String, dynamic>> get scannedWifiList => _scannedWifiList;
   bool get isEspScanningWifi => _isEspScanningWifi;
 
@@ -46,6 +63,24 @@ class BleService extends ChangeNotifier {
   StreamSubscription<List<int>>? _dataSubscription;
   String _rxBuffer = ""; // penampung JSON yang datang terpotong-potong
   int? _currentScanId; // id scan Wi-Fi yang sedang berjalan di ESP
+
+  // --- LIVE MONITOR & TEMPLATE ---
+  SensorSnapshot? _sensor;
+  final List<SensorSnapshot> _sensorHistory = [];
+  bool _isLiveOn = false;
+  Set<String> _enabledTemplates = {};
+  String _currentTemplate = "";
+
+  // --- UKUR SEKARANG (spot-check) ---
+  // idle | waiting | measuring | done | failed | cancelled
+  String _measureState = "idle";
+  int _measureProgress = 0;
+  int _measureLiveBpm = 0;
+  int _measureQuality = 0;
+  int _measureSecondsLeft = 0;
+  String _measureFailReason = "";
+  MeasureResult? _lastMeasure;
+  final List<MeasureResult> _measureResults = [];
 
   // Hasil percobaan pindah Wi-Fi dari ESP:
   // sending | connecting | success | failed_restoring | failed_no_previous |
@@ -76,6 +111,17 @@ class BleService extends ChangeNotifier {
     _espWifiIp = "";
     _wifiChangeState = "";
     _wifiChangePrevious = "";
+    _sensor = null;
+    _sensorHistory.clear();
+    _isLiveOn = false;
+    _enabledTemplates = {};
+    _currentTemplate = "";
+    _measureState = "idle";
+    _measureProgress = 0;
+    _measureLiveBpm = 0;
+    _measureQuality = 0;
+    _measureSecondsLeft = 0;
+    _measureFailReason = "";
     _scannedWifiList = [];
     _isEspScanningWifi = false;
   }
@@ -311,6 +357,14 @@ class BleService extends ChangeNotifier {
       }
       // ------------------------------------
 
+      // Minta daftar template dan status Live Monitor dari perangkat.
+      Future(() async {
+        await Future.delayed(const Duration(milliseconds: 400));
+        await requestTemplates();
+        await Future.delayed(const Duration(milliseconds: 300));
+        await requestLiveState();
+      });
+
       return device;
     } catch (e) {
       _errorMessage =
@@ -399,6 +453,46 @@ class BleService extends ChangeNotifier {
       // {"event":"wifi_change","state":"success","ssid":"Baru","previous_ssid":"Lama"}
       _wifiChangeState = (data['state'] ?? "").toString();
       _wifiChangePrevious = (data['previous_ssid'] ?? "").toString();
+      notifyListeners();
+    } else if (event == 'sensor_data') {
+      final snapshot = SensorSnapshot.fromJson(data);
+      _sensor = snapshot;
+      _sensorHistory.add(snapshot);
+      if (_sensorHistory.length > 600) {
+        _sensorHistory.removeAt(0); // simpan ±10 menit terakhir
+      }
+      notifyListeners();
+    } else if (event == 'live_state') {
+      _isLiveOn = data['on'] == true;
+      if (!_isLiveOn) _sensor = null;
+      notifyListeners();
+    } else if (event == 'templates') {
+      final list = data['enabled'];
+      _enabledTemplates =
+          list is List ? list.map((e) => e.toString()).toSet() : {};
+      _currentTemplate = (data['current'] ?? "").toString();
+      notifyListeners();
+    } else if (event == 'measure') {
+      final state = (data['state'] ?? "").toString();
+      _measureState = state;
+
+      if (state == 'waiting') {
+        _measureProgress = 0;
+        _measureLiveBpm = 0;
+        _measureQuality = 0;
+      } else if (state == 'measuring') {
+        _measureProgress = (data['progress'] as num?)?.toInt() ?? _measureProgress;
+        _measureLiveBpm = (data['bpm'] as num?)?.toInt() ?? 0;
+        _measureQuality = (data['q'] as num?)?.toInt() ?? 0;
+        _measureSecondsLeft = (data['left'] as num?)?.toInt() ?? 0;
+      } else if (state == 'done') {
+        _measureProgress = 100;
+        final result = MeasureResult.fromJson(data);
+        _lastMeasure = result;
+        _measureResults.insert(0, result);
+      } else if (state == 'failed') {
+        _measureFailReason = (data['reason'] ?? "").toString();
+      }
       notifyListeners();
     } else if (event == 'error') {
       final code = (data['code'] ?? "").toString();
@@ -520,5 +614,57 @@ class BleService extends ChangeNotifier {
       "pass": password,
     });
     await sendJsonCommand(payload);
+  }
+
+  // ---------------------------------------------------------------------------
+  // LIVE MONITOR & TEMPLATE
+  // ---------------------------------------------------------------------------
+
+  /// Nyalakan/matikan pengiriman data sensor real time dari ESP32.
+  Future<void> setLiveMonitor(bool on) async {
+    _isLiveOn = on;
+    if (!on) _sensor = null;
+    notifyListeners();
+    await sendJsonCommand(jsonEncode({"action": "set_live", "on": on}));
+  }
+
+  Future<void> requestLiveState() async {
+    await sendJsonCommand('{"action": "get_live"}');
+  }
+
+  Future<void> requestTemplates() async {
+    await sendJsonCommand('{"action": "get_templates"}');
+  }
+
+  /// Tentukan template mana yang ikut putaran tombol di perangkat.
+  Future<void> setEnabledTemplates(Set<String> ids) async {
+    if (ids.isEmpty) return; // minimal satu template aktif
+    _enabledTemplates = {...ids};
+    notifyListeners();
+    await sendJsonCommand(
+      jsonEncode({"action": "set_templates", "enabled": ids.toList()}),
+    );
+  }
+
+  /// Tampilkan template tertentu di layar perangkat sekarang juga.
+  Future<void> showTemplate(String id) async {
+    _currentTemplate = id;
+    notifyListeners();
+    await sendJsonCommand(jsonEncode({"action": "set_template", "id": id}));
+  }
+
+  /// Mulai pengukuran sekali jalan ("Ukur sekarang") di perangkat.
+  Future<void> startMeasure() async {
+    _measureState = "waiting";
+    _measureProgress = 0;
+    _measureLiveBpm = 0;
+    _measureQuality = 0;
+    _measureFailReason = "";
+    notifyListeners();
+    await sendJsonCommand('{"action": "start_measure"}');
+  }
+
+  Future<void> cancelMeasure() async {
+    await sendJsonCommand('{"action": "cancel_measure"}');
   }
 }
