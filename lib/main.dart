@@ -81,6 +81,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
   // Daftar template aplikasi baru dikirim ke perangkat sekali per koneksi.
   bool _templatesSynced = false;
 
+  // Pengaturan tampilan beranda.
+  bool _showLiveMonitor = true;
+  bool _autoSlideTemplates = true;
+
   @override
   void initState() {
     super.initState();
@@ -116,12 +120,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   // Menjalankan rotasi setiap 10 detik
   void _startRotationTimer() {
+    _rotationTimer?.cancel();
+    if (!_autoSlideTemplates) return;
+    // Jika perangkat terhubung, mode slide dikendalikan perangkat (protokol BLE).
+    if (BleService.instance.connectedDevice != null) return;
     _rotationTimer = Timer.periodic(const Duration(seconds: 10), (timer) {
       _rotateToNextTemplate();
     });
   }
 
   void _rotateToNextTemplate() {
+    if (!_autoSlideTemplates) return;
     final ble = BleService.instance;
 
     // Tahan rotasi selama pengukuran berjalan, dan 30 detik sesudahnya
@@ -194,6 +203,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     if (ble.connectedDevice == null) {
       _templatesSynced = false;
+      // Saat terputus, jalankan rotasi lokal bila mode otomatis aktif.
+      if (_autoSlideTemplates && (_rotationTimer == null || !_rotationTimer!.isActive)) {
+        _startRotationTimer();
+      }
       return;
     }
 
@@ -201,6 +214,120 @@ class _DashboardScreenState extends State<DashboardScreen> {
       _templatesSynced = true;
       _syncDeviceTemplates();
     }
+
+    // Sinkronkan mode slide template dari notifikasi perangkat.
+    final deviceAuto = ble.templateMode == 'auto';
+    if (deviceAuto != _autoSlideTemplates) {
+      setState(() {
+        _autoSlideTemplates = deviceAuto;
+      });
+      if (deviceAuto) {
+        _startRotationTimer();
+      } else {
+        _rotationTimer?.cancel();
+      }
+    }
+  }
+
+  void _openSettingsDialog() {
+    showDialog(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            return AnimatedBuilder(
+              animation: BleService.instance,
+              builder: (context, _) {
+                final ble = BleService.instance;
+                final connected = ble.connectedDevice != null;
+                final autoSlide = connected
+                    ? ble.templateMode == 'auto'
+                    : _autoSlideTemplates;
+
+                return AlertDialog(
+                  backgroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  titlePadding: const EdgeInsets.fromLTRB(20, 20, 12, 0),
+                  contentPadding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
+                  title: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Pengaturan',
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Tutup',
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ],
+                  ),
+                  content: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SwitchListTile.adaptive(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                        title: const Text(
+                          'Live Monitor',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Tampilkan detail live monitor di halaman awal',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                        value: _showLiveMonitor,
+                        activeThumbColor: const Color(0xFF2F80ED),
+                        onChanged: (value) {
+                          setState(() {
+                            _showLiveMonitor = value;
+                          });
+                          setDialogState(() {});
+                        },
+                      ),
+                      const Divider(height: 1),
+                      SwitchListTile.adaptive(
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                        title: const Text(
+                          'Slide Template Otomatis',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: Text(
+                          connected
+                              ? 'Mode perangkat: ${autoSlide ? 'otomatis' : 'manual'} (${ble.templateIntervalSeconds} dtk).'
+                              : 'Putar template layar secara otomatis. Matikan untuk mode manual.',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                        value: autoSlide,
+                        activeThumbColor: const Color(0xFF2F80ED),
+                        onChanged: (value) {
+                          setState(() {
+                            _autoSlideTemplates = value;
+                          });
+                          setDialogState(() {});
+                          if (connected) {
+                            ble.setTemplateMode(value ? 'auto' : 'manual');
+                          } else {
+                            if (value) {
+                              _startRotationTimer();
+                            } else {
+                              _rotationTimer?.cancel();
+                            }
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        );
+      },
+    );
   }
   // --------------------------------------
 
@@ -219,7 +346,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const HeaderWidget(),
+                HeaderWidget(onSettingsTap: _openSettingsDialog),
                 const SizedBox(height: 24),
 
                 ConnectionCards(
@@ -235,8 +362,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 const SizedBox(height: 20),
 
                 // Data sensor real time + pengukuran sekali jalan
-                const LiveMonitorSection(),
-                const SizedBox(height: 16),
+                if (_showLiveMonitor) ...[
+                  const LiveMonitorSection(),
+                  const SizedBox(height: 16),
+                ],
                 const MeasureCard(),
                 const SizedBox(height: 28),
 

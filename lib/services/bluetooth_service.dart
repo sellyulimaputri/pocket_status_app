@@ -46,6 +46,9 @@ class BleService extends ChangeNotifier {
   bool get isLiveOn => _isLiveOn;
   Set<String> get enabledTemplates => _enabledTemplates;
   String get currentTemplate => _currentTemplate;
+  String get templateMode => _templateMode;
+  bool get templateAutoAdvance => _templateAutoAdvance;
+  int get templateIntervalSeconds => _templateIntervalSeconds;
 
   String get measureState => _measureState;
   int get measureProgress => _measureProgress;
@@ -76,6 +79,9 @@ class BleService extends ChangeNotifier {
   bool _isLiveOn = false;
   Set<String> _enabledTemplates = {};
   String _currentTemplate = "";
+  String _templateMode = "auto"; // auto | manual
+  bool _templateAutoAdvance = true;
+  int _templateIntervalSeconds = 10;
 
   // --- UKUR SEKARANG (spot-check) ---
   // idle | waiting | measuring | done | failed | cancelled
@@ -123,6 +129,9 @@ class BleService extends ChangeNotifier {
     _isLiveOn = false;
     _enabledTemplates = {};
     _currentTemplate = "";
+    _templateMode = "auto";
+    _templateAutoAdvance = true;
+    _templateIntervalSeconds = 10;
     _measureState = "idle";
     _measureProgress = 0;
     _measureLiveBpm = 0;
@@ -390,12 +399,14 @@ class BleService extends ChangeNotifier {
       }
       // ------------------------------------
 
-      // Minta daftar template dan status Live Monitor dari perangkat.
+      // Minta daftar template, status Live Monitor, dan mode template dari perangkat.
       Future(() async {
         await Future.delayed(const Duration(milliseconds: 400));
         await requestTemplates();
         await Future.delayed(const Duration(milliseconds: 300));
         await requestLiveState();
+        await Future.delayed(const Duration(milliseconds: 300));
+        await requestTemplateMode();
       });
 
       return device;
@@ -505,6 +516,21 @@ class BleService extends ChangeNotifier {
       _enabledTemplates =
           list is List ? list.map((e) => e.toString()).toSet() : {};
       _currentTemplate = (data['current'] ?? "").toString();
+      notifyListeners();
+    } else if (event == 'template_mode') {
+      final mode = (data['mode'] ?? '').toString();
+      if (mode == 'auto' || mode == 'manual') {
+        _templateMode = mode;
+      }
+      if (data['auto_advance'] is bool) {
+        _templateAutoAdvance = data['auto_advance'] as bool;
+      } else {
+        _templateAutoAdvance = _templateMode == 'auto';
+      }
+      final interval = data['interval_seconds'];
+      if (interval is num && interval > 0) {
+        _templateIntervalSeconds = interval.toInt();
+      }
       notifyListeners();
     } else if (event == 'measure') {
       final state = (data['state'] ?? "").toString();
@@ -691,6 +717,23 @@ class BleService extends ChangeNotifier {
     _currentTemplate = id;
     notifyListeners();
     await sendJsonCommand(jsonEncode({"action": "set_template", "id": id}));
+  }
+
+  /// Baca mode putar template dari perangkat (auto/manual).
+  Future<void> requestTemplateMode() async {
+    await sendJsonCommand('{"action": "get_template_mode"}');
+  }
+
+  /// Atur mode putar template di perangkat.
+  /// mode: "auto" atau "manual".
+  Future<void> setTemplateMode(String mode) async {
+    final normalized = mode == 'manual' ? 'manual' : 'auto';
+    _templateMode = normalized;
+    _templateAutoAdvance = normalized == 'auto';
+    notifyListeners();
+    await sendJsonCommand(
+      jsonEncode({"action": "set_template_mode", "mode": normalized}),
+    );
   }
 
   /// Mulai pengukuran sekali jalan ("Ukur sekarang") di perangkat.
