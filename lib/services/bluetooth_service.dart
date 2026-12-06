@@ -27,6 +27,7 @@ class BleService extends ChangeNotifier {
   bool _hasEspStatus = false; // true setelah ESP membalas status minimal sekali
   List<Map<String, dynamic>> _scannedWifiList = [];
   bool _isEspScanningWifi = false;
+  bool _scanFailed = false; // perangkat melaporkan scan Wi-Fi gagal
 
   // Getters agar bisa dibaca oleh UI
   bool get isEspWifiConnected => _isEspWifiConnected;
@@ -52,6 +53,7 @@ class BleService extends ChangeNotifier {
   List<MeasureResult> get measureResults => List.unmodifiable(_measureResults);
   List<Map<String, dynamic>> get scannedWifiList => _scannedWifiList;
   bool get isEspScanningWifi => _isEspScanningWifi;
+  bool get scanFailed => _scanFailed;
 
   // --- KONFIGURASI UUID ESP32 ---
   final String _serviceUuid = "7b5e0001-4f4f-4f4f-8b5a-000000000001";
@@ -423,6 +425,7 @@ class BleService extends ChangeNotifier {
       _currentScanId = (data['scan_id'] as num?)?.toInt();
       _scannedWifiList = [];
       _isEspScanningWifi = true;
+      _scanFailed = false;
       notifyListeners();
     } else if (event == 'wifi_result') {
       // ESP mengirim satu jaringan per notifikasi:
@@ -503,6 +506,7 @@ class BleService extends ChangeNotifier {
           code == 'scan_start_failed' ||
           code == 'mtu_too_small') {
         _isEspScanningWifi = false;
+        _scanFailed = true;
       }
       notifyListeners();
     }
@@ -590,6 +594,7 @@ class BleService extends ChangeNotifier {
   /// Menyuruh ESP32 memindai jaringan Wi-Fi di sekitar
   Future<void> scanEspWifi() async {
     _isEspScanningWifi = true;
+    _scanFailed = false;
     _scannedWifiList = []; // Bersihkan daftar lama
     notifyListeners();
 

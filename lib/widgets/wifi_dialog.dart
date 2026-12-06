@@ -438,6 +438,8 @@ class _WifiDialogState extends State<WifiDialog> {
       body = _centerHint('ESP sedang mencari jaringan Wi-Fi...');
     } else if (_scanTimedOut && networks.isEmpty) {
       body = _centerHint('ESP tidak membalas hasil scan. Coba Scan Ulang.');
+    } else if (_ble.scanFailed && networks.isEmpty) {
+      body = _centerHint('Scan gagal di perangkat. Coba Scan Ulang.');
     } else if (networks.isEmpty) {
       body = _centerHint('Tidak ada Wi-Fi ditemukan.');
     } else {
