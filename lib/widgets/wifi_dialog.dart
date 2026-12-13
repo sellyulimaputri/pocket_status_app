@@ -206,7 +206,6 @@ class _WifiDialogState extends State<WifiDialog> {
         final isConnecting = _connectingSsid != null;
 
         return Dialog(
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           child: Padding(
             padding: const EdgeInsets.all(20),
             child: Column(
@@ -226,19 +225,13 @@ class _WifiDialogState extends State<WifiDialog> {
                 const SizedBox(height: 20),
                 _buildNetworkSection(isConnecting),
                 const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    onPressed: isConnecting ? null : () => Navigator.pop(context),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF2F80ED),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    child: const Text(
-                      'Done',
-                      style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
-                    ),
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
+                    onPressed: isConnecting
+                        ? null
+                        : () => Navigator.pop(context),
+                    child: const Text('Done'),
                   ),
                 ),
               ],
@@ -552,7 +545,6 @@ class _PasswordDialogState extends State<_PasswordDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
       title: Text('Connect to ${widget.ssid}', style: const TextStyle(fontSize: 16)),
       content: TextField(
         controller: _controller,
@@ -577,7 +569,11 @@ class _PasswordDialogState extends State<_PasswordDialog> {
         ElevatedButton(
           style: ElevatedButton.styleFrom(
             backgroundColor: const Color(0xFF2F80ED),
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(12),
+            ),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
           ),
           onPressed: _submit,
           child: const Text('Connect', style: TextStyle(color: Colors.white)),

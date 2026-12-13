@@ -51,6 +51,8 @@
 	<string>Pocket Status membutuhkan Bluetooth untuk mencari dan menghubungkan perangkat IoT di sekitar Anda.</string>
 	<key>NSBluetoothPeripheralUsageDescription</key>
 	<string>Pocket Status membutuhkan Bluetooth untuk mencari dan menghubungkan perangkat IoT di sekitar Anda.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Pocket Status menggunakan lokasi saat aplikasi dibuka untuk mengatur lokasi cuaca perangkat.</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchStoryboardName</key>

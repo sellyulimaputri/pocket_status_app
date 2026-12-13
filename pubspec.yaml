@@ -46,6 +46,8 @@ dependencies:
 
   # Package untuk meminta izin Bluetooth saat runtime
   permission_handler: ^12.0.1
+  geolocator: ^14.2.0
+  geocoding: ^5.1.0
 
 dev_dependencies:
   flutter_test:

@@ -12,7 +12,6 @@ class DeviceDialog extends StatelessWidget {
     final service = BleService.instance;
 
     return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       child: Padding(
         padding: const EdgeInsets.all(20.0),
         child: ListenableBuilder(
@@ -51,8 +50,8 @@ class DeviceDialog extends StatelessWidget {
                 _buildDeviceStatus(context, service, device),
                 const SizedBox(height: 16),
                 if (device == null)
-                  SizedBox(
-                    width: double.infinity,
+                  Align(
+                    alignment: Alignment.centerRight,
                     child: OutlinedButton.icon(
                       onPressed: () => _openPairing(context),
                       icon: const Icon(Icons.bluetooth_searching, size: 18),
@@ -61,82 +60,59 @@ class DeviceDialog extends StatelessWidget {
                         foregroundColor: const Color(0xFF2F80ED),
                         side: const BorderSide(color: Color(0xFF2F80ED)),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(12),
                         ),
-                        padding: const EdgeInsets.symmetric(vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
+                        ),
                       ),
                     ),
                   )
                 else
-                  IntrinsicHeight(
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: service.disconnect,
-                            style: OutlinedButton.styleFrom(
-                              alignment: Alignment.center,
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            child: const Center(
-                              child: Text(
-                                "Disconnect",
-                                textAlign: TextAlign.center,
-                                softWrap: true,
-                                style: TextStyle(color: Colors.black87),
-                              ),
-                            ),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton(
+                        onPressed: service.disconnect,
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF2F80ED),
+                          side: const BorderSide(color: Color(0xFF2F80ED)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
                           ),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: OutlinedButton(
-                            onPressed: () => _openPairing(context),
-                            style: OutlinedButton.styleFrom(
-                              alignment: Alignment.center,
-                              visualDensity: VisualDensity.compact,
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
-                              ),
-                            ),
-                            child: const Center(
-                              child: Text(
-                                "Ganti Perangkat",
-                                textAlign: TextAlign.center,
-                                softWrap: true,
-                                style: TextStyle(color: Colors.black87),
-                              ),
-                            ),
+                        child: const Text("Disconnect"),
+                      ),
+                      OutlinedButton(
+                        onPressed: () => _openPairing(context),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: const Color(0xFF2F80ED),
+                          side: const BorderSide(color: Color(0xFF2F80ED)),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
                           ),
                         ),
-                      ],
-                    ),
+                        child: const Text("Ganti Perangkat"),
+                      ),
+                    ],
                   ),
                 const SizedBox(height: 20),
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: FilledButton(
                     onPressed: () => Navigator.pop(context),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF2F80ED),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    child: const Text(
-                      "Done",
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
+                    child: const Text("Done"),
                   ),
                 ),
               ],

@@ -13,6 +13,7 @@ import 'widgets/header_widget.dart';
 import 'widgets/connection_cards.dart';
 import 'widgets/device_dialog.dart';
 import 'widgets/wifi_dialog.dart';
+import 'widgets/weather_location_dialog.dart';
 import 'widgets/template_cards.dart';
 import 'widgets/live_sensor_cards.dart';
 import 'widgets/measure_card.dart';
@@ -34,6 +35,16 @@ class PocketStatusApp extends StatelessWidget {
         useMaterial3: true,
         scaffoldBackgroundColor: const Color(0xFFF7F8FA),
         fontFamily: 'Sans-Serif',
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFF2F80ED),
+        ),
+        dialogTheme: DialogThemeData(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+        ),
       ),
       home: const DashboardScreen(),
     );
@@ -319,6 +330,29 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           }
                         },
                       ),
+                      const Divider(height: 1),
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                        ),
+                        leading: const Icon(
+                          Icons.location_on_outlined,
+                          color: Color(0xFF2F80ED),
+                        ),
+                        title: const Text(
+                          'Lokasi Cuaca',
+                          style: TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        subtitle: const Text(
+                          'Ambil koordinat dari GPS dan atur lokasi perangkat',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => showDialog<void>(
+                          context: context,
+                          builder: (_) => const WeatherLocationDialog(),
+                        ),
+                      ),
                     ],
                   ),
                 );
@@ -470,7 +504,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   TemplateCardWrapper(
                     title: "Mode Idle (Wajah Kucing)",
                     subtitle: "Animasi default saat santai",
-                    displayWidget: buildTemplate5(sportData), 
+                    displayWidget: buildTemplate5(sportData),
                     isEnabled: activeTemplates['catface']!,
                     onToggle: (val) => _toggleTemplate('catface', val),
                   ),

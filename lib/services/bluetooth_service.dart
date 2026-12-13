@@ -70,6 +70,8 @@ class BleService extends ChangeNotifier {
   BluetoothCharacteristic? _cmdCharacteristic;
   BluetoothCharacteristic? _dataCharacteristic;
   StreamSubscription<List<int>>? _dataSubscription;
+  Completer<Map<String, dynamic>>? _locationCommandCompleter;
+  String? _locationExpectedEvent;
   String _rxBuffer = ""; // penampung JSON yang datang terpotong-potong
   int? _currentScanId; // id scan Wi-Fi yang sedang berjalan di ESP
 
@@ -114,6 +116,12 @@ class BleService extends ChangeNotifier {
   void _resetEspState() {
     _dataSubscription?.cancel();
     _dataSubscription = null;
+    _locationCommandCompleter?.complete({
+      'event': 'error',
+      'message': 'Koneksi BLE terputus sebelum respons lokasi diterima.',
+    });
+    _locationCommandCompleter = null;
+    _locationExpectedEvent = null;
     _cmdCharacteristic = null;
     _dataCharacteristic = null;
     _rxBuffer = "";
@@ -454,6 +462,11 @@ class BleService extends ChangeNotifier {
 
     final event = data['event'];
 
+    if (event == _locationExpectedEvent ||
+        (event == 'error' && _locationCommandCompleter != null)) {
+      _locationCommandCompleter?.complete(data);
+    }
+
     if (event == 'status') {
       // {"event":"status","state":"idle","wifi_connected":true,
       //  "ssid":"Biznet","ip":"192.168.1.12","scan_id":1}
@@ -680,6 +693,87 @@ class BleService extends ChangeNotifier {
       "pass": password,
     });
     await sendJsonCommand(payload);
+  }
+
+  Future<Map<String, dynamic>> getWeatherLocation() {
+    return _sendLocationCommand({
+      'action': 'get_location',
+    }, expectedEvent: 'location');
+  }
+
+  Future<Map<String, dynamic>> setWeatherLocation({
+    required double latitude,
+    required double longitude,
+    required String name,
+  }) {
+    if (!latitude.isFinite || latitude < -90 || latitude > 90) {
+      throw ArgumentError.value(
+        latitude,
+        'latitude',
+        'Harus berada di -90..90.',
+      );
+    }
+    if (!longitude.isFinite || longitude < -180 || longitude > 180) {
+      throw ArgumentError.value(
+        longitude,
+        'longitude',
+        'Harus berada di -180..180.',
+      );
+    }
+
+    final normalizedName = name.trim();
+    if (utf8.encode(normalizedName).length > 31) {
+      throw ArgumentError.value(
+        name,
+        'name',
+        'Nama lokasi maksimal 31 byte UTF-8.',
+      );
+    }
+
+    return _sendLocationCommand({
+      'action': 'set_location',
+      'lat': latitude,
+      'lon': longitude,
+      if (normalizedName.isNotEmpty) 'name': normalizedName,
+    }, expectedEvent: 'location_updated');
+  }
+
+  Future<Map<String, dynamic>> _sendLocationCommand(
+    Map<String, dynamic> command, {
+    required String expectedEvent,
+  }) async {
+    if (_locationCommandCompleter != null) {
+      throw StateError('Perintah lokasi sebelumnya masih diproses.');
+    }
+
+    final completer = Completer<Map<String, dynamic>>();
+    _locationCommandCompleter = completer;
+    _locationExpectedEvent = expectedEvent;
+
+    try {
+      final sent = await sendJsonCommand(jsonEncode(command));
+      if (!sent) {
+        throw StateError(_errorMessage ?? 'Gagal mengirim perintah lokasi.');
+      }
+
+      final response = await completer.future.timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => throw TimeoutException(
+          'Perangkat tidak membalas perintah lokasi dalam 20 detik.',
+        ),
+      );
+      if (response['event'] == 'error') {
+        final message = (response['message'] ?? response['code'] ?? 'Error')
+            .toString();
+        throw StateError(message);
+      }
+      return response;
+    } finally {
+      if (identical(_locationCommandCompleter, completer)) {
+        _locationCommandCompleter = null;
+        _locationExpectedEvent = null;
+      }
+    }
   }
 
   // ---------------------------------------------------------------------------
