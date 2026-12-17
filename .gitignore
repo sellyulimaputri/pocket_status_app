@@ -33,6 +33,9 @@ migrate_working_dir/
 /build/
 /coverage/
 
+# API configuration containing the private records key
+dart_define.json
+
 # Symbolication related
 app.*.symbols
 

@@ -18,6 +18,7 @@ import 'widgets/template_cards.dart';
 import 'widgets/live_sensor_cards.dart';
 import 'widgets/measure_card.dart';
 import 'widgets/sensor_previews.dart';
+import 'widgets/sensor_detail_page.dart';
 
 void main() {
   runApp(const PocketStatusApp());
@@ -35,9 +36,7 @@ class PocketStatusApp extends StatelessWidget {
         useMaterial3: true,
         scaffoldBackgroundColor: const Color(0xFFF7F8FA),
         fontFamily: 'Sans-Serif',
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF2F80ED),
-        ),
+        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF2F80ED)),
         dialogTheme: DialogThemeData(
           backgroundColor: Colors.white,
           surfaceTintColor: Colors.transparent,
@@ -187,7 +186,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     // Jika user menyalakan suatu layar, paksa ESP32 untuk langsung menampilkannya detik itu juga
     if (value) {
-      BleService.instance.sendJsonCommand('{"action": "set_template", "id": "$id"}');
+      BleService.instance.sendJsonCommand(
+        '{"action": "set_template", "id": "$id"}',
+      );
     }
   }
 
@@ -215,7 +216,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (ble.connectedDevice == null) {
       _templatesSynced = false;
       // Saat terputus, jalankan rotasi lokal bila mode otomatis aktif.
-      if (_autoSlideTemplates && (_rotationTimer == null || !_rotationTimer!.isActive)) {
+      if (_autoSlideTemplates &&
+          (_rotationTimer == null || !_rotationTimer!.isActive)) {
         _startRotationTimer();
       }
       return;
@@ -267,7 +269,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       const Expanded(
                         child: Text(
                           'Pengaturan',
-                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
                       ),
                       IconButton(
@@ -281,7 +286,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       SwitchListTile.adaptive(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                        ),
                         title: const Text(
                           'Live Monitor',
                           style: TextStyle(fontWeight: FontWeight.w600),
@@ -301,7 +308,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       ),
                       const Divider(height: 1),
                       SwitchListTile.adaptive(
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                        ),
                         title: const Text(
                           'Slide Template Otomatis',
                           style: TextStyle(fontWeight: FontWeight.w600),
@@ -401,6 +410,58 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   const SizedBox(height: 16),
                 ],
                 const MeasureCard(),
+                const SizedBox(height: 12),
+                InkWell(
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const SensorDetailPage()),
+                  ),
+                  borderRadius: BorderRadius.circular(16),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.03),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: Row(
+                      children: [
+                        const Icon(Icons.history, color: Colors.black87),
+                        const SizedBox(width: 14),
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Riwayat Sensor',
+                                style: TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              Text(
+                                'Lihat rekaman dan statistik pengukuran',
+                                style: TextStyle(
+                                  color: Colors.grey,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right, color: Colors.grey),
+                      ],
+                    ),
+                  ),
+                ),
                 const SizedBox(height: 28),
 
                 Row(
@@ -447,41 +508,53 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   TemplateCardWrapper(
                     title: "Lingkungan",
                     subtitle: "Suhu, kelembapan, dan tekanan udara sekitar",
-                    displayWidget: const SensorPreview(SensorPreviewKind.environment),
+                    displayWidget: const SensorPreview(
+                      SensorPreviewKind.environment,
+                    ),
                     isEnabled: activeTemplates['environment']!,
                     onToggle: (val) => _toggleTemplate('environment', val),
                   ),
                   TemplateCardWrapper(
                     title: "Tekanan & Cuaca",
                     subtitle: "Tekanan udara, tren 3 jam, dan indikasi cuaca",
-                    displayWidget: const SensorPreview(SensorPreviewKind.pressure),
+                    displayWidget: const SensorPreview(
+                      SensorPreviewKind.pressure,
+                    ),
                     isEnabled: activeTemplates['pressure']!,
                     onToggle: (val) => _toggleTemplate('pressure', val),
                   ),
                   TemplateCardWrapper(
                     title: "Kenyamanan",
                     subtitle: "Titik embun dan suhu terasa",
-                    displayWidget: const SensorPreview(SensorPreviewKind.comfort),
+                    displayWidget: const SensorPreview(
+                      SensorPreviewKind.comfort,
+                    ),
                     isEnabled: activeTemplates['comfort']!,
                     onToggle: (val) => _toggleTemplate('comfort', val),
                   ),
                   TemplateCardWrapper(
                     title: "Min / Max",
-                    subtitle: "Nilai terendah dan tertinggi sejak perangkat menyala",
-                    displayWidget: const SensorPreview(SensorPreviewKind.minMax),
+                    subtitle:
+                        "Nilai terendah dan tertinggi sejak perangkat menyala",
+                    displayWidget: const SensorPreview(
+                      SensorPreviewKind.minMax,
+                    ),
                     isEnabled: activeTemplates['env_minmax']!,
                     onToggle: (val) => _toggleTemplate('env_minmax', val),
                   ),
                   TemplateCardWrapper(
                     title: "Suhu Kulit",
                     subtitle: "Suhu permukaan kulit dari sensor GY-906",
-                    displayWidget: const SensorPreview(SensorPreviewKind.skinTemp),
+                    displayWidget: const SensorPreview(
+                      SensorPreviewKind.skinTemp,
+                    ),
                     isEnabled: activeTemplates['ir_temp']!,
                     onToggle: (val) => _toggleTemplate('ir_temp', val),
                   ),
                   TemplateCardWrapper(
                     title: "Detak Jantung",
-                    subtitle: "Detak jantung dan SpO2 (perkiraan) dari MAX30102",
+                    subtitle:
+                        "Detak jantung dan SpO2 (perkiraan) dari MAX30102",
                     displayWidget: const SensorPreview(SensorPreviewKind.pulse),
                     isEnabled: activeTemplates['pulse']!,
                     onToggle: (val) => _toggleTemplate('pulse', val),

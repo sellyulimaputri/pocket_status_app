@@ -1,15 +1,32 @@
 import 'package:flutter/material.dart';
+import 'dart:math' as math;
 
 import '../models/sensor_model.dart';
 import '../services/bluetooth_service.dart';
+import '../services/api_service.dart';
+import '../config/api_config.dart';
 
 /// Kartu "Ukur Sekarang" untuk layar utama: tekan tombol, tempelkan ibu jari
 /// ke sensor di perangkat, tunggu 10-20 detik, hasil muncul di sini.
 ///
 /// Widget ini hanya membaca [BleService]. Semua gaya ada di [_MeasureStyle]
 /// di bagian bawah file supaya mudah diubah tanpa menyentuh logika.
-class MeasureCard extends StatelessWidget {
+class MeasureCard extends StatefulWidget {
   const MeasureCard({super.key});
+
+  @override
+  State<MeasureCard> createState() => _MeasureCardState();
+}
+
+class _MeasureCardState extends State<MeasureCard> {
+  int _durationSec = 30;
+  final RecordsApiService _recordsApi = RecordsApiService();
+
+  Future<void> _startMeasure(BleService ble) async {
+    ble.sendJsonCommand(
+      '{"action": "start_measure", "duration": $_durationSec}',
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -67,7 +84,8 @@ class MeasureCard extends StatelessWidget {
 
       case 'measuring':
         return _Running(
-          message: 'Tahan, jangan bergerak (sisa maks ${ble.measureSecondsLeft} detik)',
+          message:
+              'Tahan, jangan bergerak (sisa maks ${ble.measureSecondsLeft} detik)',
           progress: ble.measureProgress / 100,
           liveBpm: ble.measureLiveBpm,
           quality: ble.measureQuality,
@@ -77,15 +95,182 @@ class MeasureCard extends StatelessWidget {
       case 'done':
         final result = ble.lastMeasure;
         if (result != null) {
-          return _Result(result: result, onAgain: ble.startMeasure);
+          return _Result(
+            result: result,
+            onAgain: () => _startMeasure(ble),
+            onSave: () => _openSaveSheet(context, result),
+          );
         }
-        return _IdleView(last: null, onStart: ble.startMeasure);
+        return _IdleView(
+          durationSec: _durationSec,
+          last: null,
+          onDurationChanged: (value) => setState(() => _durationSec = value),
+          onStart: () => _startMeasure(ble),
+        );
 
       case 'failed':
-        return _Failed(reason: ble.measureFailReason, onAgain: ble.startMeasure);
+        return _Failed(
+          reason: ble.measureFailReason,
+          onAgain: () => _startMeasure(ble),
+        );
 
       default: // idle / cancelled
-        return _IdleView(last: ble.lastMeasure, onStart: ble.startMeasure);
+        return _IdleView(
+          durationSec: _durationSec,
+          last: ble.lastMeasure,
+          onDurationChanged: (value) => setState(() => _durationSec = value),
+          onStart: () => _startMeasure(ble),
+        );
+    }
+  }
+
+  Future<void> _openSaveSheet(
+    BuildContext context,
+    MeasureResult result,
+  ) async {
+    var tag = 'umum';
+    var note = '';
+    final weather = await ApiService.fetchCuaca();
+
+    if (!context.mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return StatefulBuilder(
+          builder: (context, setSheetState) {
+            return Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                16,
+                16,
+                MediaQuery.of(context).viewInsets.bottom + 16,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Simpan sesi ukur',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: tag,
+                    decoration: const InputDecoration(
+                      labelText: 'Tag',
+                      border: OutlineInputBorder(),
+                    ),
+                    items:
+                        const [
+                          'umum',
+                          'istirahat',
+                          'aktivitas',
+                          'cek_demam',
+                          'indoor',
+                          'outdoor',
+                        ].map((value) {
+                          return DropdownMenuItem(
+                            value: value,
+                            child: Text(value),
+                          );
+                        }).toList(),
+                    onChanged: (value) {
+                      if (value != null) setSheetState(() => tag = value);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    maxLength: 200,
+                    decoration: const InputDecoration(
+                      labelText: 'Catatan',
+                      border: OutlineInputBorder(),
+                    ),
+                    onChanged: (value) => note = value,
+                  ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: ElevatedButton(
+                      onPressed: () async {
+                        Navigator.of(sheetContext).pop();
+                        await _saveResult(
+                          result,
+                          tag,
+                          note,
+                          weather?.suhu,
+                          weather?.deskripsiCuaca,
+                        );
+                      },
+                      child: const Text('Simpan ke riwayat'),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Future<void> _saveResult(
+    MeasureResult result,
+    String tag,
+    String note,
+    double? weatherTemp,
+    String? weatherCondition,
+  ) async {
+    final bpm = result.bpm > 0 && result.bpm <= 250
+        ? result.bpm.toDouble()
+        : null;
+    final spo2 = result.spo2 > 0 && result.spo2 <= 100
+        ? result.spo2.toDouble()
+        : null;
+    final quality = result.quality >= 70
+        ? 'baik'
+        : result.quality >= 40
+        ? 'sedang'
+        : 'kurang';
+    final record = SensorRecord(
+      id: RecordsApiService.createRecordId(),
+      deviceId: ApiConfig.deviceId,
+      recordedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
+      durationSec: math.max(1, math.min(3600, result.durationSec)),
+      bpmAvg: bpm,
+      bpmMin: bpm,
+      bpmMax: bpm,
+      spo2Avg: spo2,
+      spo2Min: spo2,
+      skinTempC: result.skinTemp,
+      ambientTempC: result.roomTemp,
+      humidityPct: result.humidity,
+      pressureHpa: result.pressure,
+      sampleCount: 1,
+      signalQuality: quality,
+      tag: tag,
+      note: note.trim().isEmpty ? null : note.trim(),
+      weatherTempC: weatherTemp,
+      weatherCondition: weatherCondition,
+      connMode: 'ble',
+    );
+
+    try {
+      final saved = await _recordsApi.saveRecordOrQueue(record);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            saved
+                ? 'Sesi ukur berhasil disimpan'
+                : 'Tidak ada jaringan. Sesi masuk antrean offline',
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(error.toString())));
     }
   }
 }
@@ -95,9 +280,16 @@ class MeasureCard extends StatelessWidget {
 // -----------------------------------------------------------------------------
 
 class _IdleView extends StatelessWidget {
-  const _IdleView({required this.last, required this.onStart});
+  const _IdleView({
+    required this.durationSec,
+    required this.last,
+    required this.onDurationChanged,
+    required this.onStart,
+  });
 
+  final int durationSec;
   final MeasureResult? last;
+  final ValueChanged<int> onDurationChanged;
   final VoidCallback onStart;
 
   @override
@@ -110,6 +302,16 @@ class _IdleView extends StatelessWidget {
               ? 'Tekan tombol, lalu tempelkan ibu jari ke sensor.'
               : 'Terakhir: ${last!.bpm} BPM · ${_clock(last!.time)}',
           style: _MeasureStyle.hint,
+        ),
+        const SizedBox(height: 8),
+        SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 15, label: Text('15 dtk')),
+            ButtonSegment(value: 30, label: Text('30 dtk')),
+            ButtonSegment(value: 60, label: Text('60 dtk')),
+          ],
+          selected: {durationSec},
+          onSelectionChanged: (values) => onDurationChanged(values.first),
         ),
         const SizedBox(height: 8),
         _StartButton(label: 'Ukur sekarang', onPressed: onStart),
@@ -168,10 +370,15 @@ class _Running extends StatelessWidget {
 }
 
 class _Result extends StatelessWidget {
-  const _Result({required this.result, required this.onAgain});
+  const _Result({
+    required this.result,
+    required this.onAgain,
+    required this.onSave,
+  });
 
   final MeasureResult result;
   final VoidCallback onAgain;
+  final VoidCallback onSave;
 
   @override
   Widget build(BuildContext context) {
@@ -196,12 +403,17 @@ class _Result extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 6),
-        _row('SpO2 (perkiraan)', result.hasSpo2 ? '${result.spo2} %' : 'tidak cukup andal'),
+        _row(
+          'SpO2 (perkiraan)',
+          result.hasSpo2 ? '${result.spo2} %' : 'tidak cukup andal',
+        ),
         _row('Suhu kulit', fmt(result.skinTemp, '°C')),
         _row('Suhu ruang', fmt(result.roomTemp, '°C')),
         _row('Kelembapan', fmt(result.humidity, '%', digits: 0)),
         _row('Tekanan', fmt(result.pressure, 'hPa')),
         _row('Kualitas sinyal', '${result.quality} %'),
+        const SizedBox(height: 8),
+        _StartButton(label: 'Simpan ke riwayat', onPressed: onSave),
         const SizedBox(height: 8),
         _StartButton(label: 'Ukur lagi', onPressed: onAgain),
       ],
@@ -263,7 +475,9 @@ class _StartButton extends StatelessWidget {
           backgroundColor: _MeasureStyle.accent,
           foregroundColor: Colors.white,
           padding: const EdgeInsets.symmetric(vertical: 12),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
       ),
     );
@@ -281,13 +495,22 @@ class _MeasureStyle {
   static const Color cardColor = Colors.white;
   static const Color accent = Color(0xFF2F80ED);
 
-  static const TextStyle title =
-      TextStyle(fontWeight: FontWeight.bold, fontSize: 16);
-  static const TextStyle bigValue =
-      TextStyle(fontWeight: FontWeight.bold, fontSize: 36);
+  static const TextStyle title = TextStyle(
+    fontWeight: FontWeight.bold,
+    fontSize: 16,
+  );
+  static const TextStyle bigValue = TextStyle(
+    fontWeight: FontWeight.bold,
+    fontSize: 36,
+  );
   static const TextStyle unit = TextStyle(fontSize: 13, color: Colors.grey);
   static const TextStyle hint = TextStyle(fontSize: 12, color: Colors.grey);
-  static const TextStyle rowValue =
-      TextStyle(fontSize: 13, fontWeight: FontWeight.w600);
-  static const TextStyle error = TextStyle(fontSize: 13, color: Colors.redAccent);
+  static const TextStyle rowValue = TextStyle(
+    fontSize: 13,
+    fontWeight: FontWeight.w600,
+  );
+  static const TextStyle error = TextStyle(
+    fontSize: 13,
+    color: Colors.redAccent,
+  );
 }
